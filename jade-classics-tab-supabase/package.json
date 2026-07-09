@@ -1,0 +1,22 @@
+{
+  "name": "jade-classics-tab",
+  "version": "0.1.0",
+  "description": "JADE Classics tabulation web app for multi-format individual debate competitions.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "keywords": [
+    "debate",
+    "tabulation",
+    "JADE",
+    "British Parliamentary",
+    "World Schools"
+  ],
+  "author": "JADE Classics",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

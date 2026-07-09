@@ -1,0 +1,1366 @@
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+
+const api = {
+  async getState() {
+    const res = await fetch('/api/state');
+    if (!res.ok) throw new Error('Could not load state');
+    return res.json();
+  },
+  async saveState(state) {
+    const res = await fetch('/api/state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(state)
+    });
+    const json = await res.json();
+    if (!res.ok || json.ok === false) throw new Error(json.error || 'Could not save state');
+    return json;
+  },
+  async reset() {
+    const res = await fetch('/api/reset', { method: 'POST' });
+    if (!res.ok) throw new Error('Could not reset');
+    return res.json();
+  },
+  async sendDiscord(payload) {
+    const res = await fetch('/api/discord/draw', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const json = await res.json();
+    if (!res.ok || !json.ok) throw new Error(json.error || 'Discord send failed');
+    return json;
+  }
+};
+
+let state = null;
+let latestGeneratedRound = null;
+let publicBallotData = null;
+
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : `id_${Date.now()}_${Math.random().toString(16).slice(2)}`);
+const makeToken = () => {
+  const bytes = new Uint8Array(9);
+  crypto.getRandomValues(bytes);
+  return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+};
+const escapeHtml = (value = '') => String(value)
+  .replaceAll('&', '&amp;')
+  .replaceAll('<', '&lt;')
+  .replaceAll('>', '&gt;')
+  .replaceAll('"', '&quot;')
+  .replaceAll("'", '&#039;');
+
+function toast(message) {
+  const el = $('#toast') || createToast();
+  el.textContent = message;
+  el.classList.add('show');
+  window.clearTimeout(toast.timer);
+  toast.timer = window.setTimeout(() => el.classList.remove('show'), 3000);
+}
+
+function createToast() {
+  const el = document.createElement('div');
+  el.id = 'toast';
+  el.setAttribute('role', 'status');
+  el.setAttribute('aria-live', 'polite');
+  document.body.append(el);
+  return el;
+}
+
+function linkFor(path) {
+  return `${location.origin}${path}`;
+}
+
+function shuffle(items) {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function chunks(items, size) {
+  const out = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
+function pairKey(a, b) {
+  return [a, b].sort().join('::');
+}
+
+function activeParticipants() {
+  return (state.participants || []).filter(p => p.status !== 'inactive');
+}
+
+function activeJudges() {
+  return (state.judges || []).filter(j => j.status !== 'inactive');
+}
+
+function activeRooms() {
+  return (state.rooms || []).filter(r => r.status !== 'inactive');
+}
+
+function getPersonName(id) {
+  return state.participants.find(p => p.id === id)?.name || 'Unknown speaker';
+}
+
+function getJudgeName(id) {
+  return state.judges.find(j => j.id === id)?.name || 'Unallocated';
+}
+
+function getFormat(key) {
+  return state.formats?.[key] || Object.values(state.formats || {})[0];
+}
+
+function ensureClientTokens() {
+  for (const p of state.participants || []) p.publicToken ||= makeToken();
+  for (const j of state.judges || []) j.ballotToken ||= makeToken();
+}
+
+function teammateHistory() {
+  const pairs = new Set();
+  for (const round of state.rounds || []) {
+    for (const div of round.divisions || []) {
+      for (const team of div.teams || []) {
+        const members = team.members || [];
+        for (let i = 0; i < members.length; i++) {
+          for (let j = i + 1; j < members.length; j++) pairs.add(pairKey(members[i], members[j]));
+        }
+      }
+    }
+  }
+  return pairs;
+}
+
+function previousRoundTeammates() {
+  const pairs = new Set();
+  const lastRound = [...(state.rounds || [])].sort((a, b) => Number(a.roundNumber) - Number(b.roundNumber)).at(-1);
+  if (!lastRound) return pairs;
+  for (const div of lastRound.divisions || []) {
+    for (const team of div.teams || []) {
+      const members = team.members || [];
+      for (let i = 0; i < members.length; i++) {
+        for (let j = i + 1; j < members.length; j++) pairs.add(pairKey(members[i], members[j]));
+      }
+    }
+  }
+  return pairs;
+}
+
+function teamRepeatCount(team, forbiddenPairs) {
+  let count = 0;
+  for (let i = 0; i < team.length; i++) {
+    for (let j = i + 1; j < team.length; j++) {
+      if (forbiddenPairs.has(pairKey(team[i].id, team[j].id))) count++;
+    }
+  }
+  return count;
+}
+
+function sameInstitutionCount(team) {
+  let count = 0;
+  for (let i = 0; i < team.length; i++) {
+    for (let j = i + 1; j < team.length; j++) {
+      if (team[i].institution && team[j].institution && team[i].institution.trim().toLowerCase() === team[j].institution.trim().toLowerCase()) count++;
+    }
+  }
+  return count;
+}
+
+function buildTeams(participants, teamSize, forbiddenPairs, avoidInstitutions) {
+  if (teamSize <= 1) return { teams: participants.map(p => [p]), repeatPairs: 0, institutionClashes: 0 };
+  let best = null;
+  const attemptCount = Math.max(160, Math.min(4200, participants.length * participants.length * 8));
+
+  for (let attempt = 0; attempt < attemptCount; attempt++) {
+    const pool = shuffle(participants);
+    const teams = [];
+    let repeatPairs = 0;
+    let institutionClashes = 0;
+
+    while (pool.length >= teamSize) {
+      const team = [pool.shift()];
+      while (team.length < teamSize) {
+        let bestIndex = 0;
+        let bestScore = Number.POSITIVE_INFINITY;
+        for (let i = 0; i < pool.length; i++) {
+          const candidate = pool[i];
+          const proposed = [...team, candidate];
+          const repeatPenalty = teamRepeatCount(proposed, forbiddenPairs) * 1000;
+          const institutionPenalty = avoidInstitutions ? sameInstitutionCount(proposed) * 12 : 0;
+          const score = repeatPenalty + institutionPenalty + Math.random();
+          if (score < bestScore) {
+            bestScore = score;
+            bestIndex = i;
+          }
+        }
+        team.push(pool.splice(bestIndex, 1)[0]);
+      }
+      repeatPairs += teamRepeatCount(team, forbiddenPairs);
+      institutionClashes += sameInstitutionCount(team);
+      teams.push(team);
+    }
+
+    const score = repeatPairs * 10_000 + institutionClashes * 50 + Math.random();
+    if (!best || score < best.score) best = { teams, repeatPairs, institutionClashes, score };
+    if (repeatPairs === 0 && (!avoidInstitutions || institutionClashes === 0)) break;
+  }
+  return best;
+}
+
+function participantDrawPriority(participant) {
+  const byes = (state.rounds || []).filter(r => (r.byes || []).includes(participant.id)).length;
+  const roundsDebated = (state.rounds || []).filter(r => JSON.stringify(r.divisions || []).includes(participant.id)).length;
+  return byes * -100 + roundsDebated;
+}
+
+function allocateJudges(judges, debateCount, panelSize) {
+  const shuffled = shuffle(judges);
+  const chairs = shuffled.filter(j => j.chairCapable !== false);
+  const others = shuffled.filter(j => j.chairCapable === false);
+  const allocations = [];
+  const used = new Set();
+
+  for (let i = 0; i < debateCount; i++) {
+    const chair = chairs.find(j => !used.has(j.id)) || shuffled.find(j => !used.has(j.id));
+    if (chair) used.add(chair.id);
+    allocations.push({ chairId: chair?.id || '', panelIds: [] });
+  }
+
+  const panelPool = [...others, ...chairs].filter(j => !used.has(j.id));
+  let index = 0;
+  for (const allocation of allocations) {
+    while (allocation.panelIds.length < panelSize && index < panelPool.length) allocation.panelIds.push(panelPool[index++].id);
+  }
+  return allocations;
+}
+
+function generateRoundDraw({ roundNumber, name, formatKey, motion, panelSize, avoidInstitutions }) {
+  const format = getFormat(formatKey);
+  const speakers = activeParticipants();
+  const judges = activeJudges();
+  const rooms = activeRooms();
+  const perDebate = format.teamSize * format.teamsPerDebate;
+  const debateCount = Math.min(Math.floor(speakers.length / perDebate), rooms.length);
+
+  if (!format) throw new Error('Select a valid debate format.');
+  if (speakers.length < perDebate) throw new Error(`${format.name} needs at least ${perDebate} active speakers per room.`);
+  if (!rooms.length) throw new Error('Add at least one room.');
+  if (!debateCount) throw new Error('Not enough speakers and rooms to create a complete debate.');
+
+  const shuffledSpeakers = shuffle(speakers).sort((a, b) => participantDrawPriority(a) - participantDrawPriority(b));
+  const selectedSpeakers = shuffledSpeakers.slice(0, debateCount * perDebate);
+  const byes = shuffledSpeakers.slice(debateCount * perDebate).map(p => p.id);
+  const forbiddenPairs = state.settings?.avoidAllPastTeamMates ? teammateHistory() : previousRoundTeammates();
+  const teamBuild = buildTeams(selectedSpeakers, format.teamSize, forbiddenPairs, avoidInstitutions);
+  const teams = shuffle(teamBuild.teams).map(team => team.map(member => member.id));
+  const roomGroups = chunks(teams, format.teamsPerDebate).slice(0, debateCount);
+  const roomSelection = shuffle(rooms).slice(0, debateCount);
+  const judgeSelection = allocateJudges(judges, debateCount, Number(panelSize) || 0);
+
+  const divisions = roomGroups.map((teamGroup, index) => ({
+    id: uid(),
+    roomId: roomSelection[index]?.id || '',
+    roomName: roomSelection[index]?.name || `Room ${index + 1}`,
+    location: roomSelection[index]?.location || '',
+    teams: teamGroup.map((team, tIndex) => ({
+      id: uid(),
+      label: format.sideLabels[tIndex] || `Team ${tIndex + 1}`,
+      members: team
+    })),
+    judges: judgeSelection[index] || { chairId: '', panelIds: [] }
+  }));
+
+  const warnings = [];
+  if (teamBuild.repeatPairs > 0) warnings.push(`${teamBuild.repeatPairs} teammate repeat(s) could not be avoided with the current pool. The algorithm minimized repeats instead.`);
+  if (avoidInstitutions && teamBuild.institutionClashes > 0) warnings.push(`${teamBuild.institutionClashes} same-institution teammate clash(es) could not be avoided.`);
+  if (byes.length) warnings.push(`${byes.length} speaker(s) received a bye because they could not fit into a complete ${format.shortName || format.name} room.`);
+  if (judges.length < debateCount) warnings.push('There are fewer judges than rooms. Some rooms may have no chair.');
+  if (rooms.length > debateCount) warnings.push(`${rooms.length - debateCount} room(s) were unused this round.`);
+
+  return {
+    id: uid(),
+    createdAt: new Date().toISOString(),
+    roundNumber: Number(roundNumber),
+    name: name || `Round ${roundNumber}`,
+    formatKey,
+    formatName: format.name,
+    motion: motion || '',
+    divisions,
+    byes,
+    warnings,
+    algorithm: {
+      avoids: state.settings?.avoidAllPastTeamMates ? 'all previous teammate pairings where mathematically possible' : 'previous round teammate pairings where possible',
+      repeatPairs: teamBuild.repeatPairs,
+      institutionClashes: teamBuild.institutionClashes
+    }
+  };
+}
+
+function addAudit(type, details = {}) {
+  state.auditLog = state.auditLog || [];
+  state.auditLog.push({ id: uid(), at: new Date().toISOString(), type, ...details });
+}
+
+async function save(silent = false) {
+  ensureClientTokens();
+  const res = await api.saveState(state);
+  state = res.state;
+  ensureClientTokens();
+  if (!silent) toast('Saved');
+  render();
+}
+
+function setTab(tabName) {
+  $$('.tab').forEach(btn => btn.classList.toggle('active', btn.dataset.tab === tabName));
+  $$('.panel').forEach(panel => panel.classList.toggle('active', panel.id === tabName));
+  if (tabName === 'stats') renderStats();
+  if (tabName === 'discord') renderDiscordPreview();
+  if (tabName === 'links') renderLinks();
+}
+
+function render() {
+  if (!state) return;
+  ensureClientTokens();
+  renderOverview();
+  renderLists();
+  renderFormats();
+  renderDrawControls();
+  renderDrawOutput();
+  renderBallots();
+  renderStats();
+  renderLinks();
+  renderDiscordPreview();
+}
+
+function renderOverview() {
+  const stats = [activeParticipants().length, activeJudges().length, activeRooms().length, (state.rounds || []).length];
+  $$('#overviewStats .stat span').forEach((el, i) => el.textContent = stats[i]);
+}
+
+function renderLists() {
+  renderCollection('#participantList', state.participants || [], item => `
+    <div>
+      <strong>${escapeHtml(item.name)}</strong>
+      <small>${escapeHtml([item.institution, item.email, item.discord].filter(Boolean).join(' • ') || 'No extra details')}</small>
+    </div>`, 'participant');
+
+  renderCollection('#judgeList', state.judges || [], item => `
+    <div>
+      <strong>${escapeHtml(item.name)}</strong>
+      <small>${escapeHtml([item.institution, item.chairCapable !== false ? 'Chair-capable' : 'Panel only'].filter(Boolean).join(' • '))}</small>
+    </div>`, 'judge');
+
+  renderCollection('#roomList', state.rooms || [], item => `
+    <div>
+      <strong>${escapeHtml(item.name)}</strong>
+      <small>${escapeHtml(item.location || 'No location/link')}</small>
+    </div>`, 'room');
+}
+
+function renderCollection(selector, items, template, type) {
+  const root = $(selector);
+  if (!root) return;
+  if (!items.length) {
+    root.innerHTML = `<p class="muted">Nothing added yet.</p>`;
+    return;
+  }
+  root.innerHTML = items.map(item => `
+    <div class="list-item ${item.status === 'inactive' ? 'inactive' : ''}">
+      ${template(item)}
+      <div class="item-actions">
+        <button class="small ghost" data-toggle-${type}="${item.id}">${item.status === 'inactive' ? 'Activate' : 'Bench'}</button>
+        <button class="small ghost danger" data-delete-${type}="${item.id}">Delete</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+function renderFormats() {
+  const root = $('#formatCards');
+  if (!root) return;
+  const formats = Object.values(state.formats || {});
+  root.innerHTML = formats.map(format => `
+    <article class="card format-card" data-format-card="${format.key}">
+      <div>
+        <p class="eyebrow">${escapeHtml(format.shortName || 'Format')}</p>
+        <h3>${escapeHtml(format.name)}</h3>
+      </div>
+      <div class="mini-grid">
+        <label>Team size
+          <input data-format-field="teamSize" type="number" min="1" value="${Number(format.teamSize) || 1}" />
+        </label>
+        <label>Teams per debate
+          <input data-format-field="teamsPerDebate" type="number" min="2" value="${Number(format.teamsPerDebate) || 2}" />
+        </label>
+      </div>
+      <label>Side labels, comma-separated
+        <input data-format-field="sideLabels" value="${escapeHtml((format.sideLabels || []).join(', '))}" />
+      </label>
+      <label>Speaker positions, comma-separated
+        <input data-format-field="speakerPositions" value="${escapeHtml((format.speakerPositions || []).join(', '))}" />
+      </label>
+      <label>Notes
+        <textarea data-format-field="notes">${escapeHtml(format.notes || '')}</textarea>
+      </label>
+      <div class="button-row">
+        <button class="small" data-save-format="${format.key}">Update format</button>
+        <button class="small ghost danger" data-delete-format="${format.key}">Delete</button>
+      </div>
+    </article>
+  `).join('');
+}
+
+function renderDrawControls() {
+  const select = $('#formatSelect');
+  if (!select) return;
+  const current = select.value;
+  select.innerHTML = Object.values(state.formats || {}).map(f => `<option value="${f.key}">${escapeHtml(f.name)} (${escapeHtml(f.shortName || f.key)})</option>`).join('');
+  if (current && state.formats[current]) select.value = current;
+
+  const ballotRoundSelect = $('#ballotRoundSelect');
+  const oldRound = ballotRoundSelect?.value || '';
+  if (ballotRoundSelect) {
+    ballotRoundSelect.innerHTML = (state.rounds || []).map(r => `<option value="${r.id}">${escapeHtml(r.name || `Round ${r.roundNumber}`)} — ${escapeHtml(r.formatName)}</option>`).join('') || '<option value="">No rounds yet</option>';
+    if (oldRound) ballotRoundSelect.value = oldRound;
+  }
+
+  const speakerSelect = $('#ballotSpeakerSelect');
+  const oldSpeaker = speakerSelect?.value || '';
+  if (speakerSelect) {
+    speakerSelect.innerHTML = activeParticipants().map(p => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('') || '<option value="">No speakers yet</option>';
+    if (oldSpeaker) speakerSelect.value = oldSpeaker;
+  }
+
+  const nextRound = ((state.rounds || []).reduce((max, r) => Math.max(max, Number(r.roundNumber) || 0), 0) + 1) || 1;
+  const roundInput = $('#drawForm input[name="roundNumber"]');
+  if (roundInput && !roundInput.dataset.touched) roundInput.value = nextRound;
+  const webhook = $('#discordWebhook');
+  if (webhook) webhook.value = state.settings?.discordWebhookUrl || '';
+}
+
+function latestRoundLocal() {
+  return latestGeneratedRound || [...(state.rounds || [])].sort((a, b) => Number(a.roundNumber) - Number(b.roundNumber)).at(-1);
+}
+
+function renderDrawOutput() {
+  const round = latestRoundLocal();
+  const root = $('#drawOutput');
+  const notice = $('#drawNotice');
+  if (!root) return;
+  if (!round) {
+    root.innerHTML = `<article class="card"><p class="muted">No draw generated yet.</p></article>`;
+    if (notice) {
+      notice.classList.remove('show');
+      notice.textContent = '';
+    }
+    return;
+  }
+
+  if (notice) {
+    notice.classList.toggle('show', Boolean(round.warnings?.length));
+    notice.innerHTML = (round.warnings || []).map(w => `• ${escapeHtml(w)}`).join('<br>');
+  }
+
+  root.innerHTML = `
+    <article class="card wide-card draw-card">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">${escapeHtml(round.formatName)}</p>
+          <h2>${escapeHtml(round.name || `Round ${round.roundNumber}`)}</h2>
+        </div>
+        <div class="draw-meta">
+          <span class="pill">${round.divisions?.length || 0} room(s)</span>
+          <span class="pill">${round.byes?.length || 0} bye(s)</span>
+        </div>
+      </div>
+      ${round.motion ? `<p class="muted"><strong>Motion:</strong> ${escapeHtml(round.motion)}</p>` : ''}
+      <p class="muted"><strong>Public draw:</strong> <a href="/draw" target="_blank">${escapeHtml(linkFor('/draw'))}</a></p>
+    </article>
+    ${(round.divisions || []).map(div => renderDivision(div, round)).join('')}
+    ${(round.byes || []).length ? `
+      <article class="card wide-card">
+        <h3>Byes</h3>
+        <p class="muted">${round.byes.map(getPersonName).map(escapeHtml).join(', ')}</p>
+      </article>
+    ` : ''}
+  `;
+}
+
+function renderDivision(div, round) {
+  const chair = div.judges?.chairId ? getJudgeName(div.judges.chairId) : 'Chair TBA';
+  const panels = (div.judges?.panelIds || []).map(getJudgeName);
+  return `
+    <article class="card draw-card">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">${escapeHtml(round.formatName)}</p>
+          <h3>${escapeHtml(div.roomName)}${div.location ? ` — ${escapeHtml(div.location)}` : ''}</h3>
+        </div>
+        <span class="pill">Chair: ${escapeHtml(chair)}</span>
+      </div>
+      ${panels.length ? `<p class="judges-line"><strong>Panel:</strong> ${panels.map(escapeHtml).join(', ')}</p>` : ''}
+      <div class="team-grid">
+        ${(div.teams || []).map(team => `
+          <div class="team-box">
+            <h4>${escapeHtml(team.label)}</h4>
+            <ul>${(team.members || []).map(id => `<li>${escapeHtml(getPersonName(id))}</li>`).join('')}</ul>
+          </div>
+        `).join('')}
+      </div>
+    </article>
+  `;
+}
+
+function renderBallots() {
+  const table = $('#ballotsTable');
+  if (!table) return;
+  const ballots = [...(state.ballots || [])].reverse().slice(0, 160);
+  if (!ballots.length) {
+    table.innerHTML = `<tbody><tr><td class="muted">No ballots yet.</td></tr></tbody>`;
+    return;
+  }
+  table.innerHTML = `
+    <thead><tr><th>Round</th><th>Room</th><th>Speaker</th><th>Score</th><th>Rank</th><th>Judge</th><th>Side</th><th>Source</th></tr></thead>
+    <tbody>
+      ${ballots.map(b => {
+        const round = state.rounds.find(r => r.id === b.roundId);
+        const participant = state.participants.find(p => p.id === b.participantId);
+        return `<tr>
+          <td>${escapeHtml(round?.name || b.roundName || b.round || 'Unknown')}</td>
+          <td>${escapeHtml(b.roomName || '')}</td>
+          <td>${escapeHtml(participant?.name || b.speakerName || 'Unknown')}</td>
+          <td>${Number(b.speakerScore || 0).toFixed(1)}</td>
+          <td>${b.rank || ''}</td>
+          <td>${escapeHtml(b.judgeName || (b.judgeId ? getJudgeName(b.judgeId) : ''))}</td>
+          <td>${escapeHtml(b.teamSide || '')}</td>
+          <td>${escapeHtml(b.source || 'manual')}</td>
+        </tr>`;
+      }).join('')}
+    </tbody>
+  `;
+}
+
+function computeStats() {
+  const map = new Map();
+  for (const p of state.participants || []) {
+    map.set(p.id, {
+      id: p.id,
+      publicToken: p.publicToken,
+      name: p.name,
+      institution: p.institution || '',
+      rounds: 0,
+      total: 0,
+      avg: 0,
+      ranks: [],
+      best: null,
+      byes: (state.rounds || []).filter(r => (r.byes || []).includes(p.id)).length
+    });
+  }
+
+  for (const ballot of state.ballots || []) {
+    const id = ballot.participantId || lookupParticipantId(ballot.speakerName);
+    if (!id || !map.has(id)) continue;
+    const row = map.get(id);
+    const score = Number(ballot.speakerScore) || 0;
+    row.rounds += 1;
+    row.total += score;
+    row.best = row.best === null ? score : Math.max(row.best, score);
+    if (ballot.rank) row.ranks.push(Number(ballot.rank));
+  }
+
+  return [...map.values()].map(row => ({
+    ...row,
+    avg: row.rounds ? row.total / row.rounds : 0,
+    avgRank: row.ranks.length ? row.ranks.reduce((a, b) => a + b, 0) / row.ranks.length : null
+  })).sort((a, b) => b.avg - a.avg || b.total - a.total || a.name.localeCompare(b.name));
+}
+
+function renderStats() {
+  const table = $('#statsTable');
+  if (!table) return;
+  const rows = computeStats();
+  if (!rows.length) {
+    table.innerHTML = `<tbody><tr><td class="muted">No speakers yet.</td></tr></tbody>`;
+    return;
+  }
+  table.innerHTML = `
+    <thead><tr><th>#</th><th>Speaker</th><th>Institution</th><th>Rounds</th><th>Average</th><th>Total</th><th>Best</th><th>Avg rank</th><th>Byes</th><th>Personal URL</th></tr></thead>
+    <tbody>
+      ${rows.map((row, i) => `<tr>
+        <td>${i + 1}</td>
+        <td><strong>${escapeHtml(row.name)}</strong></td>
+        <td>${escapeHtml(row.institution)}</td>
+        <td>${row.rounds}</td>
+        <td>${row.rounds ? row.avg.toFixed(2) : '-'}</td>
+        <td>${row.total.toFixed(1)}</td>
+        <td>${row.best === null ? '-' : row.best.toFixed(1)}</td>
+        <td>${row.avgRank === null ? '-' : row.avgRank.toFixed(2)}</td>
+        <td>${row.byes}</td>
+        <td><button class="small ghost" data-copy-link="${escapeHtml(linkFor(`/speaker/${row.publicToken}`))}">Copy</button></td>
+      </tr>`).join('')}
+    </tbody>
+  `;
+}
+
+function renderLinks() {
+  const root = $('#linksContent');
+  if (!root) return;
+  const speakerRows = (state.participants || []).map(p => ({
+    type: 'speaker',
+    name: p.name,
+    institution: p.institution || 'Independent speaker',
+    helper: 'Personal stats page',
+    url: linkFor(`/speaker/${p.publicToken}`)
+  }));
+  const judgeRows = (state.judges || []).map(j => ({
+    type: 'judge',
+    name: j.name,
+    institution: j.institution || 'Adjudicator',
+    helper: 'Room ballot page',
+    url: linkFor(`/ballot/${j.ballotToken}`)
+  }));
+  root.innerHTML = `
+    <article class="card wide-card link-spotlight">
+      <div>
+        <p class="eyebrow">Public portal</p>
+        <h3>Public draw</h3>
+        <p class="muted">Share this read-only link after saving/publishing the draw.</p>
+      </div>
+      <div class="link-copy-row"><input readonly value="${escapeHtml(linkFor('/draw'))}" /><button data-copy-link="${escapeHtml(linkFor('/draw'))}">Copy</button></div>
+    </article>
+    <article class="card wide-card">
+      <div class="section-head link-head">
+        <div><p class="eyebrow">Individual portals</p><h3>Speaker stat links</h3><p class="muted">Cleaner cards for each competitor. Share only the relevant personal link with each speaker.</p></div>
+        <button class="ghost" id="downloadSpeakerLinksBtn">Export speaker links CSV</button>
+      </div>
+      ${renderLinkCards(speakerRows, 'No speakers have been added yet.')}
+    </article>
+    <article class="card wide-card">
+      <div class="section-head link-head">
+        <div><p class="eyebrow">Adjudicator portals</p><h3>Judge room-ballot links</h3><p class="muted">Judges use these to submit an entire room in one form from their own devices.</p></div>
+        <button class="ghost" id="downloadJudgeLinksBtn">Export judge links CSV</button>
+      </div>
+      ${renderLinkCards(judgeRows, 'No judges have been added yet.')}
+    </article>
+  `;
+}
+
+function renderLinkCards(rows, emptyMessage) {
+  if (!rows.length) return `<p class="muted empty-card">${escapeHtml(emptyMessage)}</p>`;
+  return `
+    <div class="link-directory">
+      ${rows.map(row => `
+        <div class="link-person-card">
+          <div class="link-avatar">${escapeHtml(initialsFromName(row.name))}</div>
+          <div class="link-person-main">
+            <strong>${escapeHtml(row.name)}</strong>
+            <small>${escapeHtml(row.institution)}</small>
+            <span class="link-chip">${escapeHtml(row.helper)}</span>
+            <code class="short-url">${escapeHtml(compactUrl(row.url))}</code>
+          </div>
+          <div class="link-actions">
+            <a class="button-like ghost small-link" href="${escapeHtml(row.url)}" target="_blank" rel="noopener">Open</a>
+            <button class="small" data-copy-link="${escapeHtml(row.url)}">Copy</button>
+          </div>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function initialsFromName(name = '') {
+  const parts = String(name).trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return 'JC';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function compactUrl(url = '') {
+  const clean = String(url);
+  if (clean.length <= 54) return clean;
+  return `${clean.slice(0, 28)}…${clean.slice(-18)}`;
+}
+
+function lookupParticipantId(name = '') {
+  const normalized = String(name).trim().toLowerCase();
+  return state.participants.find(p => p.name.trim().toLowerCase() === normalized)?.id || '';
+}
+
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    const next = text[i + 1];
+    if (char === '"' && inQuotes && next === '"') {
+      cell += '"';
+      i++;
+    } else if (char === '"') {
+      inQuotes = !inQuotes;
+    } else if (char === ',' && !inQuotes) {
+      row.push(cell.trim());
+      cell = '';
+    } else if ((char === '\n' || char === '\r') && !inQuotes) {
+      if (char === '\r' && next === '\n') i++;
+      row.push(cell.trim());
+      if (row.some(Boolean)) rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += char;
+    }
+  }
+  row.push(cell.trim());
+  if (row.some(Boolean)) rows.push(row);
+  return rows;
+}
+
+function rowsToObjects(rows) {
+  if (!rows.length) return [];
+  const headers = rows[0].map(h => h.trim().toLowerCase());
+  return rows.slice(1).map(row => {
+    const obj = {};
+    headers.forEach((h, i) => obj[h] = row[i] || '');
+    return obj;
+  });
+}
+
+function firstField(obj, ...keys) {
+  for (const key of keys) {
+    const found = obj[key.toLowerCase()];
+    if (found !== undefined && String(found).trim() !== '') return String(found).trim();
+  }
+  return '';
+}
+
+function importBallotObjects(objects) {
+  let imported = 0;
+  const latestRound = [...(state.rounds || [])].reverse()[0];
+  state.ballots ||= [];
+
+  for (const obj of objects) {
+    const speakerName = firstField(obj, 'speaker', 'speaker name', 'debater', 'debater name', 'participant', 'participant name');
+    const participantId = firstField(obj, 'participantId', 'participant id') || lookupParticipantId(speakerName);
+    const roundText = firstField(obj, 'round', 'round name', 'round number');
+    const round = state.rounds.find(r => String(r.roundNumber) === roundText || String(r.name || '').toLowerCase() === roundText.toLowerCase()) || latestRound;
+    const roomText = firstField(obj, 'room', 'venue');
+    const roomDiv = (round?.divisions || []).find(d => d.roomName.toLowerCase() === roomText.toLowerCase());
+    const score = Number(firstField(obj, 'score', 'speaker score', 'speaker points', 'points'));
+    if (!participantId || Number.isNaN(score)) continue;
+
+    state.ballots.push({
+      id: uid(),
+      createdAt: new Date().toISOString(),
+      source: 'csv-import',
+      roundId: firstField(obj, 'roundId', 'round id') || round?.id || '',
+      roundName: round?.name || roundText || '',
+      roomId: firstField(obj, 'roomId', 'room id') || roomDiv?.roomId || '',
+      roomName: roomDiv?.roomName || roomText || '',
+      participantId,
+      speakerName,
+      speakerScore: score,
+      rank: Number(firstField(obj, 'rank', 'speaker rank', 'placing')) || null,
+      teamSide: firstField(obj, 'side', 'team side', 'bench'),
+      judgeName: firstField(obj, 'judge', 'adjudicator', 'chair'),
+      teamResult: firstField(obj, 'result', 'team result', 'win/loss'),
+      notes: firstField(obj, 'notes', 'comments', 'feedback'),
+      raw: obj
+    });
+    imported++;
+  }
+  addAudit('ballots-imported', { count: imported });
+  return imported;
+}
+
+function drawToText(round = latestRoundLocal()) {
+  if (!round) return 'No draw generated yet.';
+  const lines = [];
+  lines.push(`JADE CLASSICS DRAW — ${round.name || `Round ${round.roundNumber}`}`);
+  lines.push(`Format: ${round.formatName}`);
+  if (round.motion) lines.push(`Motion: ${round.motion}`);
+  lines.push('');
+  for (const div of round.divisions || []) {
+    lines.push(`📍 ${div.roomName}${div.location ? ` (${div.location})` : ''}`);
+    lines.push(`Chair: ${div.judges?.chairId ? getJudgeName(div.judges.chairId) : 'TBA'}`);
+    if (div.judges?.panelIds?.length) lines.push(`Panel: ${div.judges.panelIds.map(getJudgeName).join(', ')}`);
+    for (const team of div.teams || []) lines.push(`${team.label}: ${team.members.map(getPersonName).join(' / ')}`);
+    lines.push('');
+  }
+  if (round.byes?.length) lines.push(`Byes: ${round.byes.map(getPersonName).join(', ')}`);
+  if (round.warnings?.length) {
+    lines.push('');
+    lines.push(`Tab notes: ${round.warnings.join(' ')}`);
+  }
+  lines.push('');
+  lines.push(`Public draw: ${linkFor('/draw')}`);
+  return lines.join('\n');
+}
+
+function drawToDiscordEmbeds(round) {
+  if (!round) return [];
+  const fields = (round.divisions || []).slice(0, 24).map(div => {
+    const teams = (div.teams || []).map(team => `**${team.label}:** ${team.members.map(getPersonName).join(' / ')}`).join('\n');
+    const chair = div.judges?.chairId ? getJudgeName(div.judges.chairId) : 'TBA';
+    const panel = div.judges?.panelIds?.length ? `\nPanel: ${div.judges.panelIds.map(getJudgeName).join(', ')}` : '';
+    return { name: `${div.roomName}${div.location ? ` — ${div.location}` : ''}`.slice(0, 256), value: `Chair: ${chair}${panel}\n${teams}`.slice(0, 1024), inline: false };
+  });
+  if (round.byes?.length) fields.push({ name: 'Byes', value: round.byes.map(getPersonName).join(', ').slice(0, 1024), inline: false });
+  return [{
+    title: `${round.name || `Round ${round.roundNumber}`} — ${round.formatName}`.slice(0, 256),
+    description: round.motion ? `**Motion:** ${round.motion}`.slice(0, 4096) : 'Draw released.',
+    color: 14263361,
+    fields
+  }];
+}
+
+function renderDiscordPreview() {
+  const preview = $('#discordPreview');
+  if (preview) preview.textContent = drawToText(latestRoundLocal());
+}
+
+function downloadText(filename, content, type = 'text/plain') {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function toCsv(rows) {
+  return rows.map(row => row.map(value => {
+    const text = String(value ?? '');
+    if (/[",\n]/.test(text)) return `"${text.replaceAll('"', '""')}"`;
+    return text;
+  }).join(',')).join('\n');
+}
+
+async function loadDemoData() {
+  const institutions = ['Campion College', 'St. George\'s College', 'Immaculate Conception', 'Wolmer\'s Boys', 'Wolmer\'s Girls', 'Manning\'s School', 'Manchester High', 'Ardenne High'];
+  const names = ['Asha Brown', 'Noah Clarke', 'Janelle Forbes', 'Malik Grant', 'Tiana Hall', 'Ethan James', 'Maya Lewis', 'Daniel Morgan', 'Zoe Reid', 'Kai Robinson', 'Brianna Smith', 'Omar Thompson', 'Leah Williams', 'Nathan Wright', 'Amara Johnson', 'Joshua Campbell', 'Gabrielle Scott', 'Andre Nelson', 'Sasha Blake', 'Micah Francis', 'Kara Henry', 'Joel Bailey', 'Nia Gordon', 'Matthew Walker'];
+  state.participants = names.map((name, i) => ({ id: uid(), publicToken: makeToken(), name, institution: institutions[i % institutions.length], email: '', discord: '', status: 'active' }));
+  state.judges = ['Germaine Barrett', 'Camille Dixon', 'Ravonne Robinson', 'Shavar Campbell', 'Jastine Smith', 'Alwyn Sterling'].map((name, i) => ({ id: uid(), ballotToken: makeToken(), name, institution: i % 2 ? 'JADE' : 'UDPSS', chairCapable: i < 4, status: 'active' }));
+  state.rooms = ['The Mace Room', 'The Dispatch Box', 'The Whip Bench', 'The Chamber'].map((name, i) => ({ id: uid(), name, location: i === 0 ? 'Main Hall' : `Room ${i + 1}`, status: 'active' }));
+  addAudit('demo-loaded');
+  await save(true);
+  render();
+  toast('Demo data loaded');
+}
+
+function addEntity(type, payload) {
+  const collection = `${type}s`;
+  state[collection] = state[collection] || [];
+  const extras = type === 'participant' ? { publicToken: makeToken() } : type === 'judge' ? { ballotToken: makeToken() } : {};
+  state[collection].push({ id: uid(), status: 'active', ...extras, ...payload });
+  addAudit(`${type}-added`, { name: payload.name });
+  render();
+}
+
+function toggleEntity(type, id) {
+  const collection = `${type}s`;
+  const item = state[collection]?.find(x => x.id === id);
+  if (!item) return;
+  item.status = item.status === 'inactive' ? 'active' : 'inactive';
+  render();
+}
+
+function deleteEntity(type, id) {
+  const collection = `${type}s`;
+  state[collection] = (state[collection] || []).filter(x => x.id !== id);
+  addAudit(`${type}-deleted`, { id });
+  render();
+}
+
+function bindEvents() {
+  $$('.tab').forEach(btn => btn.addEventListener('click', () => setTab(btn.dataset.tab)));
+
+  $('#saveBtn')?.addEventListener('click', () => save());
+  $('#resetBtn')?.addEventListener('click', async () => {
+    if (!confirm('Reset the tournament data? This cannot be undone.')) return;
+    const res = await api.reset();
+    state = res.state;
+    latestGeneratedRound = null;
+    render();
+    toast('Reset complete');
+  });
+  $('#loadDemoBtn')?.addEventListener('click', loadDemoData);
+
+  $('#participantForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(e.currentTarget).entries());
+    addEntity('participant', { name: data.name.trim(), institution: data.institution.trim(), email: data.email.trim(), discord: data.discord.trim() });
+    e.currentTarget.reset();
+    await save(true);
+  });
+
+  $('#judgeForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    addEntity('judge', { name: fd.get('name').trim(), institution: (fd.get('institution') || '').trim(), chairCapable: Boolean(fd.get('chairCapable')) });
+    e.currentTarget.reset();
+    e.currentTarget.querySelector('[name="chairCapable"]').checked = true;
+    await save(true);
+  });
+
+  $('#roomForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(e.currentTarget).entries());
+    addEntity('room', { name: data.name.trim(), location: data.location.trim() });
+    e.currentTarget.reset();
+    await save(true);
+  });
+
+  document.body.addEventListener('click', async e => {
+    const target = e.target;
+    const mappings = [
+      ['toggleParticipant', 'participant'], ['deleteParticipant', 'participant'],
+      ['toggleJudge', 'judge'], ['deleteJudge', 'judge'],
+      ['toggleRoom', 'room'], ['deleteRoom', 'room']
+    ];
+    for (const [datasetKey, type] of mappings) {
+      if (target.dataset[datasetKey]) datasetKey.startsWith('toggle') ? toggleEntity(type, target.dataset[datasetKey]) : deleteEntity(type, target.dataset[datasetKey]);
+    }
+    if (target.dataset.copyLink) {
+      await navigator.clipboard.writeText(target.dataset.copyLink);
+      toast('Link copied');
+    }
+    if (target.id === 'downloadSpeakerLinksBtn') {
+      const rows = [['Speaker', 'Institution', 'Stats URL'], ...(state.participants || []).map(p => [p.name, p.institution || '', linkFor(`/speaker/${p.publicToken}`)])];
+      downloadText('jade-classics-speaker-links.csv', toCsv(rows), 'text/csv');
+    }
+    if (target.id === 'downloadJudgeLinksBtn') {
+      const rows = [['Judge', 'Institution', 'Ballot URL'], ...(state.judges || []).map(j => [j.name, j.institution || '', linkFor(`/ballot/${j.ballotToken}`)])];
+      downloadText('jade-classics-judge-ballot-links.csv', toCsv(rows), 'text/csv');
+    }
+  });
+
+  $('#bulkImportSpeakersBtn')?.addEventListener('click', async () => {
+    const text = $('#bulkSpeakers').value.trim();
+    if (!text) return;
+    const rows = parseCsv(text.includes(',') ? text : text.split('\n').map(line => line.trim()).filter(Boolean).map(line => `${line},,,`).join('\n'));
+    let count = 0;
+    for (const row of rows) {
+      const [name, institution = '', email = '', discord = ''] = row;
+      if (!name || name.toLowerCase() === 'name') continue;
+      state.participants.push({ id: uid(), publicToken: makeToken(), name, institution, email, discord, status: 'active' });
+      count++;
+    }
+    $('#bulkSpeakers').value = '';
+    addAudit('speakers-bulk-imported', { count });
+    await save(true);
+    render();
+    toast(`${count} speaker(s) imported`);
+  });
+
+  $('#addFormatBtn')?.addEventListener('click', () => {
+    const name = prompt('Custom format name?');
+    if (!name) return;
+    const key = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') + '-' + Math.random().toString(16).slice(2, 6);
+    state.formats[key] = { key, name, shortName: name.split(/\s+/).map(w => w[0]).join('').toUpperCase(), teamSize: 2, teamsPerDebate: 2, sideLabels: ['Government', 'Opposition'], speakerPositions: ['Speaker 1', 'Speaker 2'], notes: 'Custom format.' };
+    render();
+  });
+
+  $('#formatCards')?.addEventListener('click', e => {
+    const saveKey = e.target.dataset.saveFormat;
+    const deleteKey = e.target.dataset.deleteFormat;
+    if (saveKey) {
+      const card = e.target.closest('[data-format-card]');
+      const format = state.formats[saveKey];
+      format.teamSize = Number(card.querySelector('[data-format-field="teamSize"]').value) || 1;
+      format.teamsPerDebate = Number(card.querySelector('[data-format-field="teamsPerDebate"]').value) || 2;
+      format.sideLabels = card.querySelector('[data-format-field="sideLabels"]').value.split(',').map(x => x.trim()).filter(Boolean);
+      format.speakerPositions = card.querySelector('[data-format-field="speakerPositions"]').value.split(',').map(x => x.trim()).filter(Boolean);
+      format.notes = card.querySelector('[data-format-field="notes"]').value.trim();
+      render();
+      toast('Format updated');
+    }
+    if (deleteKey) {
+      if (Object.keys(state.formats).length <= 1) return toast('Keep at least one format');
+      delete state.formats[deleteKey];
+      render();
+      toast('Format deleted');
+    }
+  });
+
+  $('#drawForm input[name="roundNumber"]')?.addEventListener('input', e => e.currentTarget.dataset.touched = 'true');
+  $('#drawForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    try {
+      state.settings.judgePanelSize = Number(fd.get('panelSize')) || 0;
+      state.settings.avoidInstitutionClashesWithinTeams = Boolean(fd.get('avoidInstitutions'));
+      const round = generateRoundDraw({
+        roundNumber: fd.get('roundNumber'),
+        name: fd.get('name'),
+        formatKey: fd.get('formatKey'),
+        motion: fd.get('motion'),
+        panelSize: fd.get('panelSize'),
+        avoidInstitutions: Boolean(fd.get('avoidInstitutions'))
+      });
+      state.rounds.push(round);
+      latestGeneratedRound = round;
+      addAudit('round-generated', { roundId: round.id, roundNumber: round.roundNumber, format: round.formatName });
+      e.currentTarget.querySelector('input[name="roundNumber"]').dataset.touched = '';
+      await save(true);
+      render();
+      toast('Draw generated and saved');
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
+  $('#copyDrawBtn')?.addEventListener('click', async () => {
+    await navigator.clipboard.writeText(drawToText());
+    toast('Draw copied');
+  });
+
+  $('#exportDrawBtn')?.addEventListener('click', () => {
+    const round = latestRoundLocal();
+    if (!round) return toast('Generate a draw first');
+    downloadText(`jade-classics-draw-round-${round.roundNumber}.json`, JSON.stringify(round, null, 2), 'application/json');
+  });
+
+  $('#manualBallotForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(e.currentTarget).entries());
+    if (!data.roundId || !data.participantId) return toast('Select a round and speaker');
+    const participant = state.participants.find(p => p.id === data.participantId);
+    const round = state.rounds.find(r => r.id === data.roundId);
+    state.ballots.push({ id: uid(), createdAt: new Date().toISOString(), source: 'manual', ...data, roundName: round?.name || '', speakerName: participant?.name || '', speakerScore: Number(data.speakerScore), rank: Number(data.rank) || null });
+    addAudit('ballot-created', { source: 'manual' });
+    e.currentTarget.reset();
+    await save(true);
+    render();
+    toast('Ballot added');
+  });
+
+  $('#importBallotsBtn')?.addEventListener('click', async () => {
+    const text = $('#ballotCsv').value.trim();
+    if (!text) return;
+    const count = importBallotObjects(rowsToObjects(parseCsv(text)));
+    $('#ballotCsv').value = '';
+    await save(true);
+    render();
+    toast(`${count} ballot(s) imported`);
+  });
+
+  $('#downloadBallotTemplateBtn')?.addEventListener('click', () => {
+    const csv = toCsv([
+      ['Round', 'Room', 'Speaker', 'Score', 'Rank', 'Judge', 'Side', 'Result', 'Notes'],
+      ['1', 'The Mace Room', 'Asha Brown', '76.5', '2', 'Germaine Barrett', 'Opening Government', 'Win', 'Clear extension']
+    ]);
+    downloadText('jade-classics-ballot-template.csv', csv, 'text/csv');
+  });
+
+  $('#exportStatsBtn')?.addEventListener('click', () => {
+    const rows = computeStats();
+    const csv = toCsv([
+      ['Rank', 'Speaker', 'Institution', 'Rounds', 'Average', 'Total', 'Best', 'Average Speaker Rank', 'Byes', 'Personal URL'],
+      ...rows.map((r, i) => [i + 1, r.name, r.institution, r.rounds, r.avg.toFixed(2), r.total.toFixed(1), r.best === null ? '' : r.best.toFixed(1), r.avgRank === null ? '' : r.avgRank.toFixed(2), r.byes, linkFor(`/speaker/${r.publicToken}`)])
+    ]);
+    downloadText('jade-classics-speaker-stats.csv', csv, 'text/csv');
+  });
+
+  $('#discordWebhook')?.addEventListener('input', e => {
+    state.settings.discordWebhookUrl = e.currentTarget.value.trim();
+  });
+
+  $('#sendDiscordBtn')?.addEventListener('click', async () => {
+    const round = latestRoundLocal();
+    if (!round) return toast('Generate a draw first');
+    try {
+      await api.sendDiscord({
+        webhookUrl: state.settings.discordWebhookUrl,
+        content: `@everyone The ${round.name || `Round ${round.roundNumber}`} draw is live. May the best arguments survive contact with POIs.\n${linkFor('/draw')}`,
+        embeds: drawToDiscordEmbeds(round)
+      });
+      toast('Sent to Discord');
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+}
+
+function publicShell(title, subtitle = '') {
+  document.body.innerHTML = `
+    <div class="app-shell public-shell">
+      <header class="hero compact-hero">
+        <nav class="topbar">
+          <div class="brand"><div class="brand-mark">JC</div><div><p class="eyebrow">JADE Classics</p><h1>${escapeHtml(title)}</h1></div></div>
+          <div class="top-actions"><a class="button-like ghost" href="/draw">Public draw</a></div>
+        </nav>
+        ${subtitle ? `<section class="hero-grid one-col"><p class="hero-copy">${escapeHtml(subtitle)}</p></section>` : ''}
+      </header>
+      <main class="public-main" id="publicRoot"><article class="card"><p class="muted">Loading...</p></article></main>
+      <div id="toast" role="status" aria-live="polite"></div>
+    </div>`;
+}
+
+async function initPublicDraw() {
+  publicShell('Public Draw', 'A read-only draw board for competitors, judges, and observers.');
+  try {
+    const res = await fetch('/api/public/draw/latest');
+    const json = await res.json();
+    if (!res.ok || !json.ok) throw new Error(json.error || 'Could not load public draw');
+    const root = $('#publicRoot');
+    const round = json.round;
+    if (!round) {
+      root.innerHTML = `<article class="card"><h2>No draw published yet</h2><p class="muted">Once tab generates and saves a round, it will appear here.</p></article>`;
+      return;
+    }
+    root.innerHTML = renderPublicRound(round);
+  } catch (err) {
+    $('#publicRoot').innerHTML = `<article class="card"><h2>Could not load draw</h2><p class="muted">${escapeHtml(err.message)}</p></article>`;
+  }
+}
+
+function renderPublicRound(round) {
+  return `
+    <article class="card wide-card draw-card">
+      <div class="section-head">
+        <div><p class="eyebrow">${escapeHtml(round.formatName)}</p><h2>${escapeHtml(round.name || `Round ${round.roundNumber}`)}</h2></div>
+        <div class="draw-meta"><span class="pill">${round.divisions.length} room(s)</span><span class="pill">${round.byes.length} bye(s)</span></div>
+      </div>
+      ${round.motion ? `<p class="muted"><strong>Motion:</strong> ${escapeHtml(round.motion)}</p>` : ''}
+    </article>
+    ${round.divisions.map(div => `
+      <article class="card draw-card">
+        <div class="section-head">
+          <div><p class="eyebrow">Room</p><h3>${escapeHtml(div.roomName)}${div.location ? ` — ${escapeHtml(div.location)}` : ''}</h3></div>
+          <span class="pill">Chair: ${escapeHtml(div.judges.chair?.name || 'TBA')}</span>
+        </div>
+        ${div.judges.panel.length ? `<p class="judges-line"><strong>Panel:</strong> ${div.judges.panel.map(j => escapeHtml(j.name)).join(', ')}</p>` : ''}
+        <div class="team-grid">${div.teams.map(team => `
+          <div class="team-box"><h4>${escapeHtml(team.label)}</h4><ul>${team.members.map(m => `<li>${escapeHtml(m.name)}${m.institution ? `<small> — ${escapeHtml(m.institution)}</small>` : ''}</li>`).join('')}</ul></div>
+        `).join('')}</div>
+      </article>
+    `).join('')}
+    ${round.byes.length ? `<article class="card wide-card"><h3>Byes</h3><p class="muted">${round.byes.map(p => escapeHtml(p.name)).join(', ')}</p></article>` : ''}
+  `;
+}
+
+async function initSpeakerPage(token) {
+  publicShell('Speaker Stats', 'A private stats page for one competitor.');
+  try {
+    const res = await fetch(`/api/speaker/${encodeURIComponent(token)}`);
+    const json = await res.json();
+    if (!res.ok || !json.ok) throw new Error(json.error || 'Could not load speaker stats');
+    $('#publicRoot').innerHTML = renderSpeakerStatsPage(json);
+  } catch (err) {
+    $('#publicRoot').innerHTML = `<article class="card"><h2>Stats page not found</h2><p class="muted">${escapeHtml(err.message)}</p></article>`;
+  }
+}
+
+function renderSpeakerStatsPage(data) {
+  const s = data.summary;
+  const rounds = data.rounds || [];
+  const ballots = data.ballots || [];
+  const avg = s.average ? s.average.toFixed(2) : '-';
+  const best = s.best === null ? '-' : s.best.toFixed(1);
+  const avgRank = s.averageRank ? s.averageRank.toFixed(2) : '-';
+  return `
+    <article class="card wide-card speaker-hero-card">
+      <div class="speaker-hero-top">
+        <div class="speaker-avatar-large">${escapeHtml(initialsFromName(data.speaker.name))}</div>
+        <div>
+          <p class="eyebrow">${escapeHtml(data.speaker.institution || 'Independent Speaker')}</p>
+          <h2>${escapeHtml(data.speaker.name)}</h2>
+          <p class="muted">Personal performance dashboard for JADE Classics. Scores appear here once ballots are submitted and saved.</p>
+        </div>
+      </div>
+      <div class="speaker-stat-grid">
+        <div class="stat"><span>${s.roundsDebated}</span><small>Rounds drawn</small></div>
+        <div class="stat"><span>${s.ballots}</span><small>Ballots received</small></div>
+        <div class="stat"><span>${avg}</span><small>Average score</small></div>
+        <div class="stat"><span>${best}</span><small>Best score</small></div>
+        <div class="stat"><span>${avgRank}</span><small>Average rank</small></div>
+        <div class="stat"><span>${s.byes || 0}</span><small>Byes</small></div>
+      </div>
+    </article>
+
+    <article class="card wide-card">
+      <div class="section-head link-head">
+        <div><p class="eyebrow">Draw history</p><h3>Rounds</h3></div>
+        <span class="pill">${rounds.length} round(s)</span>
+      </div>
+      ${rounds.length ? `<div class="round-card-grid">${rounds.map(r => `
+        <div class="history-card">
+          <div class="history-card-head">
+            <strong>${escapeHtml(r.roundName)}</strong>
+            <span class="pill">${escapeHtml(r.formatName || 'Format')}</span>
+          </div>
+          <p><strong>Room:</strong> ${escapeHtml(r.roomName || 'TBA')}</p>
+          <p><strong>Side/bench:</strong> ${escapeHtml(r.side || 'TBA')}</p>
+          <p><strong>Teammates:</strong> ${escapeHtml(r.teammates.join(', ') || 'Solo')}</p>
+          ${r.motion ? `<p><strong>Motion:</strong> ${escapeHtml(r.motion)}</p>` : ''}
+        </div>
+      `).join('')}</div>` : `<p class="muted empty-card">No rounds have been drawn for this speaker yet.</p>`}
+    </article>
+
+    <article class="card wide-card">
+      <div class="section-head link-head">
+        <div><p class="eyebrow">Results history</p><h3>Ballots</h3></div>
+        <span class="pill">${ballots.length} ballot(s)</span>
+      </div>
+      ${ballots.length ? `<div class="ballot-card-grid">${ballots.map(b => `
+        <div class="history-card ballot-history-card">
+          <div class="history-card-head">
+            <strong>${escapeHtml(b.roundName || 'Round')}</strong>
+            <span class="score-pill">${Number(b.score || 0).toFixed(1)}</span>
+          </div>
+          <div class="mini-facts">
+            <span><strong>Room</strong>${escapeHtml(b.roomName || '-')}</span>
+            <span><strong>Rank</strong>${b.rank || '-'}</span>
+            <span><strong>Side</strong>${escapeHtml(b.side || '-')}</span>
+            <span><strong>Result</strong>${escapeHtml(b.result || '-')}</span>
+          </div>
+          ${b.judgeName ? `<p><strong>Judge:</strong> ${escapeHtml(b.judgeName)}</p>` : ''}
+          ${b.notes ? `<p class="feedback-note"><strong>Feedback:</strong> ${escapeHtml(b.notes)}</p>` : ''}
+        </div>
+      `).join('')}</div>` : `<p class="muted empty-card">No ballots have been submitted for this speaker yet.</p>`}
+    </article>
+  `;
+}
+
+async function initBallotPage(token) {
+  publicShell('Judge Ballot', 'Submit an entire room in one ballot. The link only shows rooms assigned to this judge.');
+  try {
+    const res = await fetch(`/api/ballot/${encodeURIComponent(token)}`);
+    const json = await res.json();
+    if (!res.ok || !json.ok) throw new Error(json.error || 'Could not load ballot page');
+    publicBallotData = json;
+    $('#publicRoot').innerHTML = renderBallotLanding(json);
+    bindPublicBallotEvents(token);
+  } catch (err) {
+    $('#publicRoot').innerHTML = `<article class="card"><h2>Ballot page not found</h2><p class="muted">${escapeHtml(err.message)}</p></article>`;
+  }
+}
+
+function renderBallotLanding(data) {
+  if (!data.assignments.length) {
+    return `<article class="card"><h2>Hello, ${escapeHtml(data.judge.name)}</h2><p class="muted">No rooms are assigned to this judge yet. Once tab saves a draw with this judge allocated, the room ballot will appear here.</p></article>`;
+  }
+  return `
+    <article class="card wide-card">
+      <p class="eyebrow">Adjudicator</p>
+      <h2>${escapeHtml(data.judge.name)}</h2>
+      <label>Select assigned room
+        <select id="assignmentSelect">${data.assignments.map((a, i) => `<option value="${i}">${escapeHtml(a.roundName)} — ${escapeHtml(a.roomName)} (${escapeHtml(a.judgeRole)})${a.existingBatchCount ? ` — ${a.existingBatchCount} previous submission(s)` : ''}</option>`).join('')}</select>
+      </label>
+    </article>
+    <div id="roomBallotHost"></div>
+  `;
+}
+
+function bindPublicBallotEvents(token) {
+  const select = $('#assignmentSelect');
+  if (!select) return;
+  const renderSelected = () => {
+    const assignment = publicBallotData.assignments[Number(select.value) || 0];
+    $('#roomBallotHost').innerHTML = renderRoomBallotForm(assignment);
+  };
+  select.addEventListener('change', renderSelected);
+  renderSelected();
+
+  document.body.addEventListener('submit', async e => {
+    if (e.target?.id !== 'roomBallotForm') return;
+    e.preventDefault();
+    const assignment = publicBallotData.assignments[Number($('#assignmentSelect').value) || 0];
+    const rows = $$('[data-speaker-entry]', e.target);
+    const entries = rows.map(row => ({
+      participantId: row.dataset.participantId,
+      speakerScore: row.querySelector('[name="speakerScore"]').value,
+      rank: row.querySelector('[name="rank"]').value,
+      notes: row.querySelector('[name="notes"]').value
+    }));
+    const teamResults = {};
+    $$('[data-team-result]', e.target).forEach(input => teamResults[input.dataset.teamResult] = input.value.trim());
+    try {
+      const res = await fetch(`/api/ballot/${encodeURIComponent(token)}/submit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ roundId: assignment.roundId, divisionId: assignment.divisionId, entries, teamResults, overallNotes: $('#overallNotes')?.value || '' })
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error(json.error || 'Ballot submission failed');
+      $('#roomBallotHost').innerHTML = `<article class="card wide-card"><h2>Room ballot submitted</h2><p class="muted">${json.count} speaker result(s) submitted. This is the digital equivalent of putting the ballot safely in tab’s hands — minus the sprint down the hallway.</p><button onclick="location.reload()">Reload page</button></article>`;
+      toast('Ballot submitted');
+    } catch (err) {
+      toast(err.message);
+    }
+  }, { once: false });
+}
+
+function renderRoomBallotForm(a) {
+  return `
+    <article class="card wide-card">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">${escapeHtml(a.formatName)} • ${escapeHtml(a.judgeRole)}</p>
+          <h2>${escapeHtml(a.roundName)} — ${escapeHtml(a.roomName)}</h2>
+        </div>
+        <span class="pill">Whole-room submission</span>
+      </div>
+      ${a.motion ? `<p class="muted"><strong>Motion:</strong> ${escapeHtml(a.motion)}</p>` : ''}
+      <p class="muted">Enter scores/ranks for every speaker, optionally record team results, then submit once.</p>
+    </article>
+    <form id="roomBallotForm" class="stacked-form room-ballot-form">
+      ${a.teams.map(team => `
+        <article class="card wide-card">
+          <div class="section-head"><h3>${escapeHtml(team.label)}</h3><label class="compact-label">Team result<input data-team-result="${team.id}" placeholder="Win / Loss / 1st / 2nd / 3rd / 4th" /></label></div>
+          <div class="ballot-speaker-grid">
+            ${team.members.map(member => `
+              <div class="team-box speaker-ballot-row" data-speaker-entry data-participant-id="${member.id}">
+                <h4>${escapeHtml(member.name)}</h4>
+                <p class="muted">${escapeHtml([member.position, member.institution].filter(Boolean).join(' • '))}</p>
+                <label>Score<input name="speakerScore" type="number" min="0" step="0.1" required /></label>
+                <label>Rank<input name="rank" type="number" min="1" step="1" /></label>
+                <label>Notes<textarea name="notes" rows="2" placeholder="Optional feedback"></textarea></label>
+              </div>
+            `).join('')}
+          </div>
+        </article>
+      `).join('')}
+      <article class="card wide-card"><label>Overall notes<textarea id="overallNotes" rows="3" placeholder="Optional room notes for tab"></textarea></label><button type="submit">Submit entire room ballot</button></article>
+    </form>
+  `;
+}
+
+async function initAdmin() {
+  try {
+    state = await api.getState();
+    state.participants ||= [];
+    state.judges ||= [];
+    state.rooms ||= [];
+    state.rounds ||= [];
+    state.ballots ||= [];
+    state.ballotBatches ||= [];
+    state.settings ||= {};
+    state.formats ||= {};
+    ensureClientTokens();
+    bindEvents();
+    render();
+  } catch (err) {
+    document.body.innerHTML = `<main class="app-shell"><article class="card"><h1>Could not start JADE Classics Tab</h1><p class="muted">${escapeHtml(err.message)}</p></article></main>`;
+  }
+}
+
+const pathNow = location.pathname;
+if (pathNow === '/draw') {
+  initPublicDraw();
+} else if (pathNow.startsWith('/speaker/')) {
+  initSpeakerPage(decodeURIComponent(pathNow.split('/').pop()));
+} else if (pathNow.startsWith('/ballot/')) {
+  initBallotPage(decodeURIComponent(pathNow.split('/').pop()));
+} else {
+  initAdmin();
+}
