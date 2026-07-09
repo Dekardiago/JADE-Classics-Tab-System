@@ -1,0 +1,110 @@
+{
+  "meta": {
+    "appName": "JADE Classics Tab",
+    "createdAt": "2026-07-09T04:23:52.993Z",
+    "updatedAt": "2026-07-09T05:05:31.966Z",
+    "version": "0.2.0-room-ballots-public-links"
+  },
+  "settings": {
+    "discordWebhookUrl": "",
+    "judgePanelSize": 0,
+    "avoidInstitutionClashesWithinTeams": false,
+    "avoidAllPastTeamMates": true,
+    "publishLatestDraw": true,
+    "showBallotFeedbackOnSpeakerPages": false
+  },
+  "participants": [],
+  "judges": [],
+  "rooms": [],
+  "formats": {
+    "britishParliamentary": {
+      "key": "britishParliamentary",
+      "name": "British Parliamentary",
+      "shortName": "BP",
+      "teamSize": 2,
+      "teamsPerDebate": 4,
+      "sideLabels": [
+        "Opening Government",
+        "Opening Opposition",
+        "Closing Government",
+        "Closing Opposition"
+      ],
+      "speakerPositions": [
+        "Prime Minister / Deputy Prime Minister",
+        "Leader of Opposition / Deputy Leader of Opposition",
+        "Member of Government / Government Whip",
+        "Member of Opposition / Opposition Whip"
+      ],
+      "notes": "Four teams of two. Individuals are paired into temporary teams for the round."
+    },
+    "worldSchools": {
+      "key": "worldSchools",
+      "name": "World Schools",
+      "shortName": "WSDC",
+      "teamSize": 3,
+      "teamsPerDebate": 2,
+      "sideLabels": [
+        "Proposition",
+        "Opposition"
+      ],
+      "speakerPositions": [
+        "Speaker 1",
+        "Speaker 2",
+        "Speaker 3"
+      ],
+      "notes": "Two teams of three. Reply speeches can be tracked in notes if needed."
+    },
+    "americanParliamentary": {
+      "key": "americanParliamentary",
+      "name": "American Parliamentary",
+      "shortName": "AP",
+      "teamSize": 2,
+      "teamsPerDebate": 2,
+      "sideLabels": [
+        "Government",
+        "Opposition"
+      ],
+      "speakerPositions": [
+        "Constructive Speaker",
+        "Rebuttal Speaker"
+      ],
+      "notes": "Two teams of two. Useful for Government/Opposition formats."
+    },
+    "ironPersonVP": {
+      "key": "ironPersonVP",
+      "name": "Iron Person VP",
+      "shortName": "Iron VP",
+      "teamSize": 1,
+      "teamsPerDebate": 2,
+      "sideLabels": [
+        "Proposition",
+        "Opposition"
+      ],
+      "speakerPositions": [
+        "Solo Speaker"
+      ],
+      "notes": "Solo format. No teammate-repeat constraint applies."
+    },
+    "agalian": {
+      "key": "agalian",
+      "name": "Agalian",
+      "shortName": "Agalian",
+      "teamSize": 3,
+      "teamsPerDebate": 2,
+      "sideLabels": [
+        "Government",
+        "Opposition"
+      ],
+      "speakerPositions": [
+        "Speaker 1",
+        "Speaker 2",
+        "Speaker 3"
+      ],
+      "notes": "Editable placeholder format. Adjust team size, side labels, and speaker roles if your Agalian rules differ."
+    }
+  },
+  "rounds": [],
+  "ballots": [],
+  "ballotBatches": [],
+  "auditLog": []
+}

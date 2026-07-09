@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>JADE Classics Tab</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="hero">
+      <nav class="topbar">
+        <div class="brand">
+          <div class="brand-mark">JC</div>
+          <div>
+            <p class="eyebrow">JADE Classics</p>
+            <h1>Multi-Format Debate Tab</h1>
+          </div>
+        </div>
+        <div class="top-actions">
+          <button class="ghost" id="saveBtn">Save</button>
+          <button class="ghost danger" id="resetBtn">Reset</button>
+        </div>
+      </nav>
+      <section class="hero-grid">
+        <div>
+          <p class="eyebrow accent">Built for chaos, calibrated for fairness</p>
+          <h2>One competition. Many formats. Fresh teams every round.</h2>
+          <p class="hero-copy">Register individual debaters, rotate formats, generate room-by-room draws, protect against repeated teammates, import ballots, view speaker stats, and publish the draw to Discord.</p>
+        </div>
+        <div class="hero-card" id="overviewStats">
+          <div class="stat"><span>0</span><small>Speakers</small></div>
+          <div class="stat"><span>0</span><small>Judges</small></div>
+          <div class="stat"><span>0</span><small>Rooms</small></div>
+          <div class="stat"><span>0</span><small>Rounds</small></div>
+        </div>
+      </section>
+    </header>
+
+    <main>
+      <aside class="tabs" aria-label="Main sections">
+        <button class="tab active" data-tab="setup">Setup</button>
+        <button class="tab" data-tab="formats">Formats</button>
+        <button class="tab" data-tab="draw">Draw</button>
+        <button class="tab" data-tab="ballots">Ballots</button>
+        <button class="tab" data-tab="stats">Stats</button>
+        <button class="tab" data-tab="links">Links</button>
+        <button class="tab" data-tab="discord">Discord</button>
+      </aside>
+
+      <section class="panel active" id="setup">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">Tournament inputs</p>
+            <h2>Speakers, judges, and rooms</h2>
+          </div>
+          <div class="button-row">
+            <button id="loadDemoBtn">Load demo data</button>
+          </div>
+        </div>
+
+        <div class="three-col">
+          <article class="card">
+            <h3>Add Speaker</h3>
+            <form id="participantForm" class="stacked-form">
+              <input name="name" placeholder="Full name" required />
+              <input name="institution" placeholder="Institution / school" />
+              <input name="email" placeholder="Email" />
+              <input name="discord" placeholder="Discord handle" />
+              <button type="submit">Add speaker</button>
+            </form>
+            <div class="list" id="participantList"></div>
+          </article>
+
+          <article class="card">
+            <h3>Add Judge</h3>
+            <form id="judgeForm" class="stacked-form">
+              <input name="name" placeholder="Full name" required />
+              <input name="institution" placeholder="Institution / affiliation" />
+              <label class="checkline"><input name="chairCapable" type="checkbox" checked /> Can chair</label>
+              <button type="submit">Add judge</button>
+            </form>
+            <div class="list" id="judgeList"></div>
+          </article>
+
+          <article class="card">
+            <h3>Add Room</h3>
+            <form id="roomForm" class="stacked-form">
+              <input name="name" placeholder="Room name" required />
+              <input name="location" placeholder="Location / link" />
+              <button type="submit">Add room</button>
+            </form>
+            <div class="list" id="roomList"></div>
+          </article>
+        </div>
+
+        <article class="card wide-card">
+          <h3>Bulk import speakers</h3>
+          <p class="muted">Paste one speaker per line, or CSV: <code>Name, Institution, Email, Discord</code>.</p>
+          <textarea id="bulkSpeakers" rows="5" placeholder="Jane Brown, Campion College, jane@example.com, @jane"></textarea>
+          <div class="button-row">
+            <button id="bulkImportSpeakersBtn">Import speakers</button>
+          </div>
+        </article>
+      </section>
+
+      <section class="panel" id="formats">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">Format engine</p>
+            <h2>Round formats</h2>
+          </div>
+          <button id="addFormatBtn">Add custom format</button>
+        </div>
+        <p class="muted max-copy">These are editable because JADE Classics is not a monk with one vow. If your local Agalian or Iron Person VP rules differ, change team size, teams per debate, and side labels before generating the round.</p>
+        <div class="format-grid" id="formatCards"></div>
+      </section>
+
+      <section class="panel" id="draw">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">Tab room</p>
+            <h2>Generate draw</h2>
+          </div>
+          <div class="button-row">
+            <button id="exportDrawBtn" class="ghost">Export draw JSON</button>
+            <button id="copyDrawBtn" class="ghost">Copy draw text</button>
+          </div>
+        </div>
+
+        <article class="card wide-card">
+          <form id="drawForm" class="draw-form">
+            <label>Round number
+              <input name="roundNumber" type="number" min="1" value="1" required />
+            </label>
+            <label>Round name
+              <input name="name" placeholder="Round 1 / Semi-Final / Grand Final" />
+            </label>
+            <label>Format
+              <select name="formatKey" id="formatSelect"></select>
+            </label>
+            <label>Motion
+              <textarea name="motion" rows="3" placeholder="This House would..."></textarea>
+            </label>
+            <label>Panel judges per room
+              <input name="panelSize" type="number" min="0" value="0" />
+            </label>
+            <label class="checkline inline"><input name="avoidInstitutions" type="checkbox" /> Avoid same-institution teammates where possible</label>
+            <button type="submit">Generate round draw</button>
+          </form>
+        </article>
+
+        <div class="notice" id="drawNotice"></div>
+        <div id="drawOutput"></div>
+      </section>
+
+      <section class="panel" id="ballots">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">Results desk</p>
+            <h2>Ballots and Google Forms</h2>
+          </div>
+          <div class="button-row"><button id="downloadBallotTemplateBtn">Download CSV template</button><a class="button-like ghost" href="/draw" target="_blank">Open public draw</a></div>
+        </div>
+
+        <div class="two-col">
+          <article class="card">
+            <h3>Manual ballot entry</h3>
+            <form id="manualBallotForm" class="stacked-form">
+              <select name="roundId" id="ballotRoundSelect" required></select>
+              <select name="participantId" id="ballotSpeakerSelect" required></select>
+              <input name="speakerScore" type="number" min="0" step="0.1" placeholder="Speaker score" required />
+              <input name="rank" type="number" min="1" step="1" placeholder="Speaker rank" />
+              <input name="teamSide" placeholder="Side / bench" />
+              <input name="judgeName" placeholder="Judge / chair" />
+              <textarea name="notes" rows="3" placeholder="Notes / feedback"></textarea>
+              <button type="submit">Add ballot</button>
+            </form>
+          </article>
+
+          <article class="card">
+            <h3>Import CSV from Google Forms / Sheets</h3>
+            <p class="muted">Export the Google Form responses sheet as CSV, then paste it here. Recognised headers include <code>Round</code>, <code>Room</code>, <code>Speaker</code>, <code>Score</code>, <code>Rank</code>, <code>Judge</code>, <code>Side</code>, <code>Result</code>, and <code>Notes</code>. For full-room Google Forms, use repeated fields such as <code>Speaker 1</code>, <code>Score 1</code>, <code>Rank 1</code>, through the last speaker.</p>
+            <textarea id="ballotCsv" rows="8" placeholder="Round,Room,Speaker,Score,Rank,Judge,Side,Result,Notes"></textarea>
+            <div class="button-row">
+              <button id="importBallotsBtn">Import ballots</button>
+            </div>
+          </article>
+        </div>
+
+        <article class="card wide-card">
+          <h3>Live Google Form hook</h3>
+          <p class="muted">For live submissions, deploy this app, then use the included <code>google-form-apps-script.js</code> file in Google Apps Script. The script forwards new form responses to <code>/api/ballots/google-form</code>.</p>
+          <pre class="code-block">POST https://your-domain.com/api/ballots/google-form</pre>
+        </article>
+
+        <article class="card wide-card">
+          <h3>Recent ballots</h3>
+          <div class="table-wrap"><table id="ballotsTable"></table></div>
+        </article>
+      </section>
+
+      <section class="panel" id="stats">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">Speaker table</p>
+            <h2>Stats and rankings</h2>
+          </div>
+          <button id="exportStatsBtn">Export stats CSV</button>
+        </div>
+        <div class="table-wrap"><table id="statsTable"></table></div>
+      </section>
+
+
+      <section class="panel" id="links">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">Tournament portals</p>
+            <h2>Public, judge, and speaker URLs</h2>
+          </div>
+          <button class="ghost" id="saveLinksReminderBtn" onclick="document.getElementById('saveBtn').click()">Save latest links</button>
+        </div>
+        <p class="muted max-copy">Use these links when the app is hosted online. On your own laptop, <code>localhost</code> links only work on that same laptop. Once deployed, judges can submit ballots from their phones and speakers can view their own stats.</p>
+        <div id="linksContent"></div>
+      </section>
+
+      <section class="panel" id="discord">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">Comms room</p>
+            <h2>Discord publishing</h2>
+          </div>
+          <button id="sendDiscordBtn">Send latest draw</button>
+        </div>
+
+        <article class="card wide-card">
+          <label>Discord webhook URL
+            <input id="discordWebhook" type="url" placeholder="https://discord.com/api/webhooks/..." />
+          </label>
+          <p class="muted">The webhook is stored in your local app state. For real tournaments, keep this private and restrict access to the tab team.</p>
+        </article>
+
+        <article class="card wide-card">
+          <h3>Message preview</h3>
+          <pre class="code-block" id="discordPreview">Generate a draw first.</pre>
+        </article>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
