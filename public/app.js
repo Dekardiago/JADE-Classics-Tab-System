@@ -2,57 +2,89 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
 const api = {
+  async request(url, options = {}, { adminMutation = false } = {}) {
+    const headers = { ...(options.headers || {}) };
+    if (adminMutation) headers['X-JADE-Admin'] = '1';
+    const res = await fetch(url, {
+      credentials: 'same-origin',
+      ...options,
+      headers
+    });
+    let json = {};
+    try { json = await res.json(); } catch {}
+    if (res.status === 401 && location.pathname.startsWith('/admin')) {
+      location.href = '/admin/login';
+      throw new Error('Admin session expired');
+    }
+    return { res, json };
+  },
   async getState() {
-    const res = await fetch('/api/state');
-    if (!res.ok) throw new Error('Could not load state');
-    return res.json();
+    const { res, json } = await this.request('/api/state');
+    if (!res.ok) throw new Error(json.error || 'Could not load state');
+    return json;
   },
   async saveState(state) {
-    const res = await fetch('/api/state', {
+    const { res, json } = await this.request('/api/state', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(state)
-    });
-    const json = await res.json();
+    }, { adminMutation: true });
     if (!res.ok || json.ok === false) throw new Error(json.error || 'Could not save state');
     return json;
   },
   async reset() {
-    const res = await fetch('/api/reset', { method: 'POST' });
-    if (!res.ok) throw new Error('Could not reset');
-    return res.json();
+    const { res, json } = await this.request('/api/reset', { method: 'POST' }, { adminMutation: true });
+    if (!res.ok) throw new Error(json.error || 'Could not reset');
+    return json;
+  },
+  async getAdminConfig() {
+    const { res, json } = await this.request('/api/admin/config');
+    if (!res.ok || !json.ok) throw new Error(json.error || 'Could not load admin configuration');
+    return json;
   },
   async sendEmails(payload) {
-    const res = await fetch('/api/email/private-links', {
+    const { res, json } = await this.request('/api/email/private-links', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
-    });
-    const json = await res.json();
+    }, { adminMutation: true });
     if (!res.ok || !json.ok) throw new Error(json.error || 'Email send failed');
     return json;
   },
+  async testEmail(to) {
+    const { res, json } = await this.request('/api/email/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ to })
+    }, { adminMutation: true });
+    if (!res.ok || !json.ok) throw new Error(json.error || 'Test email failed');
+    return json;
+  },
   async deleteRound(roundId) {
-    const res = await fetch(`/api/rounds/${encodeURIComponent(roundId)}`, { method: 'DELETE' });
-    const json = await res.json();
+    const { res, json } = await this.request(`/api/rounds/${encodeURIComponent(roundId)}`, { method: 'DELETE' }, { adminMutation: true });
     if (!res.ok || !json.ok) throw new Error(json.error || 'Could not delete draw');
     return json;
   },
   async sendDiscord(payload) {
-    const res = await fetch('/api/discord/draw', {
+    const { res, json } = await this.request('/api/discord/draw', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
-    });
-    const json = await res.json();
+    }, { adminMutation: true });
     if (!res.ok || !json.ok) throw new Error(json.error || 'Discord send failed');
     return json;
+  },
+  async logout() {
+    const { res, json } = await this.request('/api/auth/logout', { method: 'POST' });
+    if (!res.ok || !json.ok) throw new Error(json.error || 'Could not log out');
+    location.href = '/admin/login';
   }
 };
 
 let state = null;
 let latestGeneratedRound = null;
 let publicBallotData = null;
+let adminConfig = null;
 
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : `id_${Date.now()}_${Math.random().toString(16).slice(2)}`);
 const makeToken = () => {
@@ -350,6 +382,7 @@ function render() {
   renderRoundHistory();
   renderBallots();
   renderStats();
+  renderPublishingControls();
   renderLinks();
   renderEmailCentre();
   renderDiscordPreview();
@@ -644,6 +677,18 @@ function renderStats() {
   `;
 }
 
+function renderPublishingControls() {
+  const toggle = $('#publishStandingsToggle');
+  const status = $('#standingsPublishStatus');
+  if (toggle) toggle.checked = state.settings?.publishStandings === true;
+  if (status) {
+    const published = state.settings?.publishStandings === true;
+    status.textContent = published ? 'Published' : 'Locked';
+    status.classList.toggle('success', published);
+    status.classList.toggle('locked', !published);
+  }
+}
+
 function renderLinks() {
   const root = $('#linksContent');
   if (!root) return;
@@ -662,14 +707,24 @@ function renderLinks() {
     url: linkFor(`/ballot/${j.ballotToken}`)
   }));
   root.innerHTML = `
-    <article class="card wide-card link-spotlight">
-      <div>
-        <p class="eyebrow">Public portal</p>
-        <h3>Public draw</h3>
-        <p class="muted">Share this read-only link after saving/publishing the draw.</p>
-      </div>
-      <div class="link-copy-row"><input readonly value="${escapeHtml(linkFor('/draw'))}" /><button data-copy-link="${escapeHtml(linkFor('/draw'))}">Copy</button></div>
-    </article>
+    <div class="two-col">
+      <article class="card wide-card link-spotlight">
+        <div>
+          <p class="eyebrow">Public portal</p>
+          <h3>Public draw</h3>
+          <p class="muted">Share this read-only link after saving/publishing the draw.</p>
+        </div>
+        <div class="link-copy-row"><input readonly value="${escapeHtml(linkFor('/draw'))}" /><button data-copy-link="${escapeHtml(linkFor('/draw'))}">Copy</button></div>
+      </article>
+      <article class="card wide-card link-spotlight">
+        <div>
+          <p class="eyebrow">Controlled release</p>
+          <h3>Public standings</h3>
+          <p class="muted">${state.settings?.publishStandings === true ? 'Currently published.' : 'Currently locked. Publish it from the Stats tab when ready.'}</p>
+        </div>
+        <div class="link-copy-row"><input readonly value="${escapeHtml(linkFor('/standings'))}" /><button data-copy-link="${escapeHtml(linkFor('/standings'))}">Copy</button></div>
+      </article>
+    </div>
     <article class="card wide-card">
       <div class="section-head link-head">
         <div><p class="eyebrow">Individual portals</p><h3>Speaker stat links</h3><p class="muted">Cleaner cards for each competitor. Share only the relevant personal link with each speaker.</p></div>
@@ -716,6 +771,31 @@ function renderEmailCentre() {
   const judgeRoot = $('#judgeEmailList');
   if (speakerRoot) speakerRoot.innerHTML = renderEmailRows(state.participants || [], 'speaker');
   if (judgeRoot) judgeRoot.innerHTML = renderEmailRows(state.judges || [], 'judge');
+
+  const provider = adminConfig?.email;
+  const title = $('#emailProviderTitle');
+  const status = $('#emailProviderStatus');
+  if (title) title.textContent = provider ? `${String(provider.provider || 'Email').toUpperCase()} provider` : 'Email provider';
+  if (status) {
+    if (!provider) status.textContent = 'Provider status unavailable.';
+    else status.innerHTML = `${provider.configured ? '<strong class="status-success">Configured</strong>' : '<strong class="status-failed">Not configured</strong>'} • From: ${escapeHtml(provider.from || 'Not set')} ${provider.smtpHost ? `• Host: ${escapeHtml(provider.smtpHost)}` : ''}<br>${escapeHtml(provider.note || '')}`;
+  }
+
+  const history = $('#emailHistory');
+  const rows = [...(state.emailHistory || [])].reverse().slice(0, 30);
+  if (history) {
+    history.innerHTML = rows.length ? rows.map(row => `
+      <div class="email-history-row">
+        <span class="delivery-dot ${row.status === 'sent' ? 'sent' : 'failed'}"></span>
+        <div>
+          <strong>${escapeHtml(row.name || row.email || 'Recipient')}</strong>
+          <small>${escapeHtml(row.email || '')} • ${escapeHtml(row.role || '')} • ${escapeHtml(row.provider || '')}</small>
+          ${row.error ? `<small class="status-failed">${escapeHtml(row.error)}</small>` : ''}
+        </div>
+        <time>${escapeHtml(new Date(row.at).toLocaleString())}</time>
+      </div>
+    `).join('') : '<p class="muted empty-card">No email attempts recorded yet.</p>';
+  }
 }
 
 function renderEmailRows(items, role) {
@@ -984,6 +1064,10 @@ function bindEvents() {
   $$('.tab').forEach(btn => btn.addEventListener('click', () => setTab(btn.dataset.tab)));
 
   $('#saveBtn')?.addEventListener('click', () => save());
+  $('#logoutBtn')?.addEventListener('click', async () => {
+    try { await api.logout(); } catch (err) { toast(err.message); }
+  });
+  $('#saveLinksReminderBtn')?.addEventListener('click', () => $('#saveBtn')?.click());
   $('#resetBtn')?.addEventListener('click', async () => {
     if (!confirm('Reset the tournament data? This cannot be undone.')) return;
     const res = await api.reset();
@@ -1189,6 +1273,23 @@ function bindEvents() {
   });
 
 
+  $('#publishStandingsToggle')?.addEventListener('change', async e => {
+    state.settings ||= {};
+    state.settings.publishStandings = e.currentTarget.checked;
+    addAudit('standings-visibility-changed', { published: state.settings.publishStandings });
+    try {
+      await save(true);
+      renderPublishingControls();
+      renderLinks();
+      toast(state.settings.publishStandings ? 'Public standings published' : 'Public standings locked');
+    } catch (err) {
+      e.currentTarget.checked = !e.currentTarget.checked;
+      state.settings.publishStandings = e.currentTarget.checked;
+      toast(err.message);
+    }
+  });
+
+
   $('#closeEditDialog')?.addEventListener('click', () => $('#editPersonDialog')?.close());
   $('#editPersonForm')?.addEventListener('submit', async e => {
     e.preventDefault();
@@ -1220,11 +1321,21 @@ function bindEvents() {
     if (!confirm(`Send ${ids.length} private ${role} link email(s)?`)) return;
     try {
       const result = await api.sendEmails({ role, ids });
+      state = await api.getState();
+      renderEmailCentre();
       toast(`Sent ${result.sent}; failed ${result.failed}`);
     } catch (err) { toast(err.message); }
   }
   $('#sendSpeakerEmailsBtn')?.addEventListener('click', () => sendSelectedPrivateLinks('speaker'));
   $('#sendJudgeEmailsBtn')?.addEventListener('click', () => sendSelectedPrivateLinks('judge'));
+  $('#testEmailForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const to = String(new FormData(e.currentTarget).get('to') || '').trim();
+    try {
+      const result = await api.testEmail(to);
+      toast(`Test email sent via ${result.provider}`);
+    } catch (err) { toast(err.message); }
+  });
 
   $('#discordWebhook')?.addEventListener('input', e => {
     state.settings.discordWebhookUrl = e.currentTarget.value.trim();
@@ -1252,7 +1363,7 @@ function publicShell(title, subtitle = '') {
       <header class="hero compact-hero">
         <nav class="topbar">
           <div class="brand"><div class="brand-mark">JC</div><div><p class="eyebrow">JADE Classics</p><h1>${escapeHtml(title)}</h1></div></div>
-          <div class="top-actions"><a class="button-like ghost" href="/draw">Public draw</a></div>
+          <div class="top-actions"><a class="button-like ghost" href="/draw">Public draw</a><a class="button-like ghost" href="/standings">Standings</a></div>
         </nav>
         ${subtitle ? `<section class="hero-grid one-col"><p class="hero-copy">${escapeHtml(subtitle)}</p></section>` : ''}
       </header>
@@ -1277,6 +1388,54 @@ async function initPublicDraw() {
   } catch (err) {
     $('#publicRoot').innerHTML = `<article class="card"><h2>Could not load draw</h2><p class="muted">${escapeHtml(err.message)}</p></article>`;
   }
+}
+
+async function initPublicStandings() {
+  publicShell('Public Standings', 'Standings are visible only when the tab team deliberately publishes them.');
+  try {
+    const res = await fetch('/api/public/standings');
+    const json = await res.json();
+    if (!res.ok || !json.ok) throw new Error(json.error || 'Could not load standings');
+    $('#publicRoot').innerHTML = renderPublicStandings(json.standings || [], json.generatedAt);
+  } catch (err) {
+    $('#publicRoot').innerHTML = `
+      <article class="card wide-card locked-standings">
+        <div class="lock-icon">🔒</div>
+        <div><p class="eyebrow">Not yet released</p><h2>Standings are locked</h2><p class="muted">${escapeHtml(err.message)}</p></div>
+      </article>`;
+  }
+}
+
+function renderPublicStandings(rows, generatedAt) {
+  if (!rows.length) {
+    return '<article class="card"><h2>No standings yet</h2><p class="muted">No scored ballots have been recorded.</p></article>';
+  }
+  return `
+    <article class="card wide-card">
+      <div class="section-head">
+        <div><p class="eyebrow">Official release</p><h2>Speaker standings</h2></div>
+        <span class="pill">Updated ${escapeHtml(new Date(generatedAt).toLocaleString())}</span>
+      </div>
+      <p class="muted">Ranked by average speaker score, then total points. The tab team controls when this page is public.</p>
+    </article>
+    <article class="card wide-card">
+      <div class="table-wrap">
+        <table class="public-standings-table">
+          <thead><tr><th>#</th><th>Speaker</th><th>Institution</th><th>Rounds</th><th>Average</th><th>Total</th><th>Best</th><th>Avg rank</th><th>Byes</th></tr></thead>
+          <tbody>${rows.map(row => `<tr>
+            <td><strong>${row.rank}</strong></td>
+            <td><strong>${escapeHtml(row.name)}</strong></td>
+            <td>${escapeHtml(row.institution || 'Independent')}</td>
+            <td>${row.rounds}</td>
+            <td>${row.rounds ? Number(row.average).toFixed(2) : '-'}</td>
+            <td>${Number(row.total).toFixed(1)}</td>
+            <td>${row.best === null ? '-' : Number(row.best).toFixed(1)}</td>
+            <td>${row.averageRank === null ? '-' : Number(row.averageRank).toFixed(2)}</td>
+            <td>${row.byes || 0}</td>
+          </tr>`).join('')}</tbody>
+        </table>
+      </div>
+    </article>`;
 }
 
 function renderPublicRound(round) {
@@ -1448,7 +1607,8 @@ function bindPublicBallotEvents(token) {
       });
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error(json.error || 'Ballot submission failed');
-      $('#roomBallotHost').innerHTML = `<article class="card wide-card"><h2>Room ballot submitted</h2><p class="muted">${json.count} speaker result(s) submitted. This is the digital equivalent of putting the ballot safely in tab’s hands — minus the sprint down the hallway.</p><button onclick="location.reload()">Reload page</button></article>`;
+      $('#roomBallotHost').innerHTML = `<article class="card wide-card"><h2>Room ballot submitted</h2><p class="muted">${json.count} speaker result(s) submitted. This is the digital equivalent of putting the ballot safely in tab’s hands — minus the sprint down the hallway.</p><button id="reloadBallotPage">Reload page</button></article>`;
+      $('#reloadBallotPage')?.addEventListener('click', () => location.reload());
       toast('Ballot submitted');
     } catch (err) {
       toast(err.message);
@@ -1493,13 +1653,14 @@ function renderRoomBallotForm(a) {
 
 async function initAdmin() {
   try {
-    state = await api.getState();
+    [state, adminConfig] = await Promise.all([api.getState(), api.getAdminConfig()]);
     state.participants ||= [];
     state.judges ||= [];
     state.rooms ||= [];
     state.rounds ||= [];
     state.ballots ||= [];
     state.ballotBatches ||= [];
+    state.emailHistory ||= [];
     state.settings ||= {};
     state.formats ||= {};
     ensureClientTokens();
@@ -1513,6 +1674,8 @@ async function initAdmin() {
 const pathNow = location.pathname;
 if (pathNow === '/draw') {
   initPublicDraw();
+} else if (pathNow === '/standings') {
+  initPublicStandings();
 } else if (pathNow.startsWith('/speaker/')) {
   initSpeakerPage(decodeURIComponent(pathNow.split('/').pop()));
 } else if (pathNow.startsWith('/ballot/')) {

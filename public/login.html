@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>JADE Classics Admin Login</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <main class="login-shell">
+    <section class="login-card">
+      <div class="brand login-brand">
+        <div class="brand-mark">JC</div>
+        <div>
+          <p class="eyebrow">JADE Classics</p>
+          <h1>Tab Room Login</h1>
+        </div>
+      </div>
+
+      <div class="login-copy">
+        <p class="eyebrow accent">Restricted administration</p>
+        <h2>Enter the tab room.</h2>
+        <p class="muted">Draw generation, participant records, ballots, email delivery, Discord publishing, and standings release are available only to authenticated administrators.</p>
+      </div>
+
+      <div id="loginConfigNotice" class="notice"></div>
+
+      <form id="loginForm" class="stacked-form login-form">
+        <label>Username
+          <input name="username" autocomplete="username" required />
+        </label>
+        <label>Password
+          <input name="password" type="password" autocomplete="current-password" required />
+        </label>
+        <button type="submit">Sign in securely</button>
+      </form>
+
+      <p id="loginError" class="login-error" role="alert"></p>
+      <div class="login-links"><a href="/draw">View public draw</a><a href="/standings">View standings</a></div>
+    </section>
+  </main>
+  <script src="/login.js"></script>
+</body>
+</html>

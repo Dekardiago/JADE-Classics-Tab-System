@@ -22,8 +22,26 @@ const SUPABASE_TABLE = process.env.SUPABASE_TABLE || 'jade_app_state';
 const SUPABASE_STATE_ID = process.env.SUPABASE_STATE_ID || 'main';
 const STORAGE_BACKEND = process.env.STORAGE_BACKEND || (SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY ? 'supabase' : 'file');
 const RESEND_API_KEY = process.env.RESEND_API_KEY || '';
-const EMAIL_FROM = process.env.EMAIL_FROM || 'JADE Classics <onboarding@resend.dev>';
+const EMAIL_PROVIDER = String(process.env.EMAIL_PROVIDER || (RESEND_API_KEY ? 'resend' : 'gmail')).trim().toLowerCase();
+const SMTP_HOST = process.env.SMTP_HOST || (EMAIL_PROVIDER === 'gmail' ? 'smtp.gmail.com' : EMAIL_PROVIDER === 'outlook' ? 'smtp.office365.com' : '');
+const SMTP_PORT = Number(process.env.SMTP_PORT || (EMAIL_PROVIDER === 'gmail' ? 465 : 587));
+const SMTP_SECURE = String(process.env.SMTP_SECURE ?? (SMTP_PORT === 465 ? 'true' : 'false')).toLowerCase() === 'true';
+const SMTP_USER = process.env.SMTP_USER || '';
+const SMTP_PASS = process.env.SMTP_PASS || '';
+const EMAIL_FROM = process.env.EMAIL_FROM || (SMTP_USER ? `JADE Classics <${SMTP_USER}>` : '');
+const EMAIL_REPLY_TO = process.env.EMAIL_REPLY_TO || '';
 const APP_BASE_URL = (process.env.APP_BASE_URL || '').replace(/\/$/, '');
+
+const ADMIN_USERNAME = process.env.ADMIN_USERNAME || 'admin';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
+const ADMIN_SESSION_SECRET = process.env.ADMIN_SESSION_SECRET || crypto.createHash('sha256').update(`jade-admin:${ADMIN_PASSWORD || 'not-configured'}`).digest('hex');
+const ADMIN_SESSION_HOURS = Math.max(1, Number(process.env.ADMIN_SESSION_HOURS || 12));
+const ADMIN_COOKIE_NAME = 'jade_admin_session';
+const GOOGLE_FORM_SECRET = process.env.GOOGLE_FORM_SECRET || '';
+const LOGIN_MAX_ATTEMPTS = Math.max(3, Number(process.env.LOGIN_MAX_ATTEMPTS || 8));
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const loginAttempts = new Map();
+let smtpTransport = null;
 
 const CONTENT_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -110,6 +128,7 @@ function defaultState() {
       avoidInstitutionClashesWithinTeams: false,
       avoidAllPastTeamMates: true,
       publishLatestDraw: true,
+      publishStandings: false,
       showBallotFeedbackOnSpeakerPages: false
     },
     participants: [],
@@ -119,6 +138,7 @@ function defaultState() {
     rounds: [],
     ballots: [],
     ballotBatches: [],
+    emailHistory: [],
     auditLog: []
   };
 }
@@ -134,8 +154,10 @@ function migrateState(input) {
   state.rounds ||= [];
   state.ballots ||= [];
   state.ballotBatches ||= [];
+  state.emailHistory ||= [];
   state.auditLog ||= [];
   state.settings.publishLatestDraw ??= true;
+  state.settings.publishStandings ??= false;
   state.settings.showBallotFeedbackOnSpeakerPages ??= false;
 
   for (const p of state.participants) {
@@ -160,7 +182,7 @@ function migrateState(input) {
     r.status ||= 'active';
   }
   state.meta.updatedAt = new Date().toISOString();
-  state.meta.version = '0.3.0-comms-editable-draw-history';
+  state.meta.version = '0.4.0-secure-admin-private-standings-smtp';
   return state;
 }
 
@@ -243,25 +265,152 @@ async function writeStore(state) {
   return writeStoreLocal(state);
 }
 
-function sendJson(res, status, payload) {
+function securityHeaders(contentType = '') {
+  const headers = {
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+    'Cross-Origin-Opener-Policy': 'same-origin'
+  };
+  if (contentType.includes('text/html')) {
+    headers['Content-Security-Policy'] = "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+  }
+  return headers;
+}
+
+function sendJson(res, status, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload, null, 2);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type'
+    'Cache-Control': 'no-store',
+    ...securityHeaders('application/json'),
+    ...extraHeaders
   });
   res.end(body);
 }
 
-function sendText(res, status, text, contentType = 'text/plain; charset=utf-8') {
+function sendText(res, status, text, contentType = 'text/plain; charset=utf-8', extraHeaders = {}) {
   res.writeHead(status, {
     'Content-Type': contentType,
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type'
+    ...securityHeaders(contentType),
+    ...extraHeaders
   });
   res.end(text);
+}
+
+function parseCookies(req) {
+  const out = {};
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const index = part.indexOf('=');
+    if (index < 0) continue;
+    const key = part.slice(0, index).trim();
+    const value = part.slice(index + 1).trim();
+    if (key) out[key] = decodeURIComponent(value);
+  }
+  return out;
+}
+
+function safeEqualText(a, b) {
+  const left = Buffer.from(String(a));
+  const right = Buffer.from(String(b));
+  if (left.length !== right.length) return false;
+  return crypto.timingSafeEqual(left, right);
+}
+
+function signSessionPayload(payload) {
+  return crypto.createHmac('sha256', ADMIN_SESSION_SECRET).update(payload).digest('base64url');
+}
+
+function createAdminSession(username) {
+  const payload = Buffer.from(JSON.stringify({
+    u: username,
+    exp: Date.now() + ADMIN_SESSION_HOURS * 60 * 60 * 1000,
+    n: token(8)
+  })).toString('base64url');
+  return `${payload}.${signSessionPayload(payload)}`;
+}
+
+function readAdminSession(req) {
+  const raw = parseCookies(req)[ADMIN_COOKIE_NAME] || '';
+  const [payload, signature] = raw.split('.');
+  if (!payload || !signature || !safeEqualText(signSessionPayload(payload), signature)) return null;
+  try {
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (!data?.u || Number(data.exp) < Date.now()) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function isSecureRequest(req) {
+  return String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
+}
+
+function sessionCookie(req, value, maxAgeSeconds) {
+  const secure = isSecureRequest(req) ? '; Secure' : '';
+  return `${ADMIN_COOKIE_NAME}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure}`;
+}
+
+function requestIp(req) {
+  return String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+}
+
+function loginRateState(req) {
+  const ip = requestIp(req);
+  const now = Date.now();
+  const current = loginAttempts.get(ip);
+  if (!current || now - current.startedAt > LOGIN_WINDOW_MS) {
+    const fresh = { startedAt: now, attempts: 0 };
+    loginAttempts.set(ip, fresh);
+    return { ip, state: fresh };
+  }
+  return { ip, state: current };
+}
+
+function recordLoginFailure(req) {
+  const { ip, state } = loginRateState(req);
+  state.attempts += 1;
+  loginAttempts.set(ip, state);
+  return Math.max(0, LOGIN_MAX_ATTEMPTS - state.attempts);
+}
+
+function clearLoginFailures(req) {
+  loginAttempts.delete(requestIp(req));
+}
+
+function sameOriginRequest(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    return new URL(origin).host === req.headers.host;
+  } catch {
+    return false;
+  }
+}
+
+function requireAdmin(req, res) {
+  if (!ADMIN_PASSWORD) {
+    sendJson(res, 503, { ok: false, error: 'Admin login is not configured. Add ADMIN_PASSWORD in Render.' });
+    return null;
+  }
+  const session = readAdminSession(req);
+  if (!session || session.u !== ADMIN_USERNAME) {
+    sendJson(res, 401, { ok: false, error: 'Admin authentication required.' });
+    return null;
+  }
+  return session;
+}
+
+function requireAdminMutation(req, res) {
+  const session = requireAdmin(req, res);
+  if (!session) return null;
+  if (!sameOriginRequest(req) || req.headers['x-jade-admin'] !== '1') {
+    sendJson(res, 403, { ok: false, error: 'Rejected unsafe admin request.' });
+    return null;
+  }
+  return session;
 }
 
 function parseBody(req) {
@@ -396,6 +545,27 @@ function statsForSpeaker(participant, state) {
   };
 }
 
+function publicStandings(state) {
+  const rows = (state.participants || []).map(participant => {
+    const ballots = (state.ballots || []).filter(b => b.participantId === participant.id || String(b.speakerName || '').trim().toLowerCase() === String(participant.name || '').trim().toLowerCase());
+    const scores = ballots.map(b => Number(b.speakerScore)).filter(Number.isFinite);
+    const ranks = ballots.map(b => Number(b.rank)).filter(n => Number.isFinite(n) && n > 0);
+    return {
+      id: participant.id,
+      name: participant.name,
+      institution: participant.institution || '',
+      rounds: scores.length,
+      total: scores.reduce((sum, score) => sum + score, 0),
+      average: scores.length ? scores.reduce((sum, score) => sum + score, 0) / scores.length : 0,
+      best: scores.length ? Math.max(...scores) : null,
+      averageRank: ranks.length ? ranks.reduce((sum, rank) => sum + rank, 0) / ranks.length : null,
+      byes: (state.rounds || []).filter(r => (r.byes || []).includes(participant.id)).length
+    };
+  }).sort((a, b) => b.average - a.average || b.total - a.total || a.name.localeCompare(b.name));
+
+  return rows.map((row, index) => ({ rank: index + 1, ...row }));
+}
+
 function getJudgeAssignments(judge, state) {
   const assignments = [];
   for (const round of state.rounds || []) {
@@ -528,16 +698,73 @@ function escapeEmailHtml(value = '') {
   return String(value).replace(/[&<>\"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#039;'}[ch]));
 }
 
+function emailProviderStatus() {
+  const provider = ['gmail', 'outlook', 'smtp', 'resend'].includes(EMAIL_PROVIDER) ? EMAIL_PROVIDER : 'smtp';
+  const configured = provider === 'resend'
+    ? Boolean(RESEND_API_KEY && EMAIL_FROM)
+    : Boolean(SMTP_HOST && SMTP_PORT && SMTP_USER && SMTP_PASS && EMAIL_FROM);
+  return {
+    provider,
+    configured,
+    from: EMAIL_FROM,
+    smtpHost: provider === 'resend' ? '' : SMTP_HOST,
+    note: configured ? 'Ready' : provider === 'resend'
+      ? 'Add RESEND_API_KEY and EMAIL_FROM in Render.'
+      : 'Add SMTP_USER, SMTP_PASS, EMAIL_FROM, and the SMTP host/port settings in Render.'
+  };
+}
+
 async function sendEmailViaResend({ to, subject, html, text }) {
-  if (!RESEND_API_KEY) throw new Error('Email is not configured. Add RESEND_API_KEY in Render.');
+  if (!RESEND_API_KEY) throw new Error('Resend is not configured. Add RESEND_API_KEY in Render.');
   const response = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: { Authorization: `Bearer ${RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ from: EMAIL_FROM, to: Array.isArray(to) ? to : [to], subject, html, text })
+    body: JSON.stringify({
+      from: EMAIL_FROM,
+      to: Array.isArray(to) ? to : [to],
+      subject,
+      html,
+      text,
+      ...(EMAIL_REPLY_TO ? { reply_to: EMAIL_REPLY_TO } : {})
+    })
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(payload.message || `Email provider returned ${response.status}.`);
-  return payload;
+  return { id: payload.id || '', provider: 'resend' };
+}
+
+async function sendEmailViaSmtp({ to, subject, html, text }) {
+  if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
+    throw new Error('SMTP email is not configured. Check SMTP_HOST, SMTP_USER, SMTP_PASS, and EMAIL_FROM in Render.');
+  }
+  const nodemailer = require('nodemailer');
+  smtpTransport ||= nodemailer.createTransport({
+    host: SMTP_HOST,
+    port: SMTP_PORT,
+    secure: SMTP_SECURE,
+    auth: { user: SMTP_USER, pass: SMTP_PASS },
+    pool: true,
+    maxConnections: 2,
+    maxMessages: 100,
+    connectionTimeout: 15000,
+    greetingTimeout: 15000,
+    socketTimeout: 30000
+  });
+  const result = await smtpTransport.sendMail({
+    from: EMAIL_FROM,
+    to,
+    subject,
+    html,
+    text,
+    ...(EMAIL_REPLY_TO ? { replyTo: EMAIL_REPLY_TO } : {})
+  });
+  return { id: result.messageId || '', provider: EMAIL_PROVIDER };
+}
+
+async function sendEmailMessage(message) {
+  return EMAIL_PROVIDER === 'resend'
+    ? await sendEmailViaResend(message)
+    : await sendEmailViaSmtp(message);
 }
 
 function privateLinkEmail({ name, role, url }) {
@@ -565,6 +792,61 @@ async function postDiscordWebhook(webhookUrl, content, embeds = []) {
 async function handleApi(req, res, pathname) {
   if (req.method === 'OPTIONS') return sendText(res, 204, '');
 
+  if (pathname === '/api/auth/session' && req.method === 'GET') {
+    const session = ADMIN_PASSWORD ? readAdminSession(req) : null;
+    return sendJson(res, 200, {
+      ok: true,
+      configured: Boolean(ADMIN_PASSWORD),
+      authenticated: Boolean(session && session.u === ADMIN_USERNAME),
+      username: session?.u || '',
+      expiresAt: session?.exp || null
+    });
+  }
+
+  if (pathname === '/api/auth/login' && req.method === 'POST') {
+    if (!sameOriginRequest(req)) return sendJson(res, 403, { ok: false, error: 'Invalid login origin.' });
+    if (!ADMIN_PASSWORD) return sendJson(res, 503, { ok: false, error: 'Admin login is not configured. Add ADMIN_PASSWORD in Render.' });
+    const { state: rate } = loginRateState(req);
+    if (rate.attempts >= LOGIN_MAX_ATTEMPTS) {
+      const retrySeconds = Math.max(1, Math.ceil((LOGIN_WINDOW_MS - (Date.now() - rate.startedAt)) / 1000));
+      return sendJson(res, 429, { ok: false, error: `Too many login attempts. Try again in ${retrySeconds} seconds.` }, { 'Retry-After': String(retrySeconds) });
+    }
+    const body = await parseBody(req);
+    const usernameOk = safeEqualText(String(body.username || ''), ADMIN_USERNAME);
+    const passwordOk = safeEqualText(String(body.password || ''), ADMIN_PASSWORD);
+    if (!usernameOk || !passwordOk) {
+      const remaining = recordLoginFailure(req);
+      return sendJson(res, 401, { ok: false, error: `Invalid username or password. ${remaining} attempt(s) remaining.` });
+    }
+    clearLoginFailures(req);
+    const session = createAdminSession(ADMIN_USERNAME);
+    return sendJson(res, 200, { ok: true, username: ADMIN_USERNAME }, {
+      'Set-Cookie': sessionCookie(req, session, ADMIN_SESSION_HOURS * 60 * 60)
+    });
+  }
+
+  if (pathname === '/api/auth/logout' && req.method === 'POST') {
+    if (!sameOriginRequest(req)) return sendJson(res, 403, { ok: false, error: 'Invalid logout origin.' });
+    return sendJson(res, 200, { ok: true }, {
+      'Set-Cookie': sessionCookie(req, '', 0)
+    });
+  }
+
+  const isPublicApi =
+    pathname === '/api/public/draw/latest' ||
+    pathname === '/api/public/standings' ||
+    /^\/api\/speaker\/[^/]+$/.test(pathname) ||
+    /^\/api\/ballot\/[^/]+$/.test(pathname) ||
+    /^\/api\/ballot\/[^/]+\/submit$/.test(pathname) ||
+    pathname === '/api/ballots/google-form';
+
+  if (!isPublicApi) {
+    const admin = ['GET', 'HEAD'].includes(req.method)
+      ? requireAdmin(req, res)
+      : requireAdminMutation(req, res);
+    if (!admin) return;
+  }
+
   if (pathname === '/api/state' && req.method === 'GET') return sendJson(res, 200, await readStore());
 
   if (pathname === '/api/state' && req.method === 'POST') {
@@ -578,10 +860,32 @@ async function handleApi(req, res, pathname) {
     return sendJson(res, 200, { ok: true, state });
   }
 
+  if (pathname === '/api/admin/config' && req.method === 'GET') {
+    return sendJson(res, 200, {
+      ok: true,
+      adminUsername: ADMIN_USERNAME,
+      email: emailProviderStatus(),
+      googleFormProtected: Boolean(GOOGLE_FORM_SECRET),
+      appBaseUrl: APP_BASE_URL || ''
+    });
+  }
+
   if (pathname === '/api/public/draw/latest' && req.method === 'GET') {
     const state = await readStore();
     if (state.settings.publishLatestDraw === false) return sendJson(res, 403, { ok: false, error: 'Public draw is disabled.' });
     return sendJson(res, 200, { ok: true, round: publicRound(latestRound(state), state) });
+  }
+
+  if (pathname === '/api/public/standings' && req.method === 'GET') {
+    const state = await readStore();
+    if (state.settings.publishStandings !== true) {
+      return sendJson(res, 403, { ok: false, error: 'Standings have not been published by the tab team.' });
+    }
+    return sendJson(res, 200, {
+      ok: true,
+      generatedAt: new Date().toISOString(),
+      standings: publicStandings(state)
+    });
   }
 
   const speakerMatch = pathname.match(/^\/api\/speaker\/([^/]+)$/);
@@ -674,6 +978,10 @@ async function handleApi(req, res, pathname) {
 
   if (pathname === '/api/ballots/google-form' && req.method === 'POST') {
     const raw = await parseBody(req);
+    const providedSecret = String(req.headers['x-jade-form-secret'] || raw.secret || '');
+    if (GOOGLE_FORM_SECRET && !safeEqualText(providedSecret, GOOGLE_FORM_SECRET)) {
+      return sendJson(res, 401, { ok: false, error: 'Invalid Google Form webhook secret.' });
+    }
     const state = await readStore();
     const ballots = normalizeGoogleBallots(raw, state);
     if (!ballots.length) return sendJson(res, 400, { ok: false, error: 'No recognizable ballot entries found.' });
@@ -694,6 +1002,25 @@ async function handleApi(req, res, pathname) {
   }
 
 
+  if (pathname === '/api/email/test' && req.method === 'POST') {
+    const body = await parseBody(req);
+    const to = String(body.to || '').trim();
+    if (!to || !to.includes('@')) return sendJson(res, 400, { ok: false, error: 'Enter a valid test recipient email.' });
+    const status = emailProviderStatus();
+    if (!status.configured) return sendJson(res, 400, { ok: false, error: status.note });
+    try {
+      const sent = await sendEmailMessage({
+        to,
+        subject: 'JADE Classics email test',
+        text: 'Your JADE Classics email configuration is working.',
+        html: '<div style="font-family:Arial,sans-serif;max-width:620px;margin:auto;color:#171717"><h2 style="color:#9b6518">JADE Classics</h2><p>Your email configuration is working.</p><p>The tab room may now communicate with civilisation.</p></div>'
+      });
+      return sendJson(res, 200, { ok: true, provider: sent.provider, providerId: sent.id || '' });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
   if (pathname === '/api/email/private-links' && req.method === 'POST') {
     const body = await parseBody(req);
     const state = await readStore();
@@ -704,20 +1031,44 @@ async function handleApi(req, res, pathname) {
     const selected = ids.length ? source.filter(item => ids.includes(item.id)) : source;
     const recipients = selected.filter(item => String(item.email || '').trim());
     if (!recipients.length) return sendJson(res, 400, { ok: false, error: `No ${role} email addresses are available.` });
+    const provider = emailProviderStatus();
+    if (!provider.configured) return sendJson(res, 400, { ok: false, error: provider.note });
     const results = [];
     for (const item of recipients) {
       const url = role === 'judge' ? `${origin}/ballot/${item.ballotToken}` : `${origin}/speaker/${item.publicToken}`;
       const message = privateLinkEmail({ name: item.name, role, url });
       try {
-        const sent = await sendEmailViaResend({ to: item.email.trim(), ...message });
-        results.push({ id: item.id, name: item.name, email: item.email, ok: true, providerId: sent.id || '' });
+        const sent = await sendEmailMessage({ to: item.email.trim(), ...message });
+        results.push({ id: item.id, name: item.name, email: item.email, ok: true, provider: sent.provider, providerId: sent.id || '' });
       } catch (err) {
-        results.push({ id: item.id, name: item.name, email: item.email, ok: false, error: err.message });
+        results.push({ id: item.id, name: item.name, email: item.email, ok: false, provider: provider.provider, error: err.message });
       }
     }
-    state.auditLog.push({ id: crypto.randomUUID(), at: new Date().toISOString(), type: 'private-links-emailed', role, sent: results.filter(r => r.ok).length, failed: results.filter(r => !r.ok).length });
+    const sentAt = new Date().toISOString();
+    state.emailHistory ||= [];
+    state.emailHistory.push(...results.map(result => ({
+      id: crypto.randomUUID(),
+      at: sentAt,
+      role,
+      personId: result.id,
+      name: result.name,
+      email: result.email,
+      status: result.ok ? 'sent' : 'failed',
+      provider: result.provider || provider.provider,
+      providerId: result.providerId || '',
+      error: result.error || '',
+      type: 'private-link'
+    })));
+    state.emailHistory = state.emailHistory.slice(-500);
+    state.auditLog.push({ id: crypto.randomUUID(), at: sentAt, type: 'private-links-emailed', role, provider: provider.provider, sent: results.filter(r => r.ok).length, failed: results.filter(r => !r.ok).length });
     await writeStore(state);
-    return sendJson(res, results.some(r => r.ok) ? 200 : 400, { ok: results.some(r => r.ok), sent: results.filter(r => r.ok).length, failed: results.filter(r => !r.ok).length, results });
+    return sendJson(res, results.some(r => r.ok) ? 200 : 400, {
+      ok: results.some(r => r.ok),
+      provider: provider.provider,
+      sent: results.filter(r => r.ok).length,
+      failed: results.filter(r => !r.ok).length,
+      results
+    });
   }
 
   const roundDeleteMatch = pathname.match(/^\/api\/rounds\/([^/]+)$/);
@@ -748,6 +1099,21 @@ async function handleApi(req, res, pathname) {
   return sendJson(res, 404, { ok: false, error: 'API route not found.' });
 }
 
+function redirect(res, location) {
+  res.writeHead(302, { Location: location, ...securityHeaders('text/html') });
+  res.end();
+}
+
+function serveHtml(res, filename) {
+  const htmlPath = path.join(PUBLIC_DIR, filename);
+  res.writeHead(200, {
+    'Content-Type': CONTENT_TYPES['.html'],
+    'Cache-Control': 'no-store',
+    ...securityHeaders(CONTENT_TYPES['.html'])
+  });
+  return fs.createReadStream(htmlPath).pipe(res);
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const parsed = new URL(req.url, `http://${req.headers.host}`);
@@ -755,17 +1121,34 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname.startsWith('/api/')) return await handleApi(req, res, pathname);
 
-    // SPA routes for public draw, judge ballots, speaker stats, and admin.
-    if (pathname === '/admin' || pathname === '/draw' || pathname.startsWith('/speaker/') || pathname.startsWith('/ballot/')) {
-      const htmlPath = path.join(PUBLIC_DIR, 'index.html');
-      res.writeHead(200, { 'Content-Type': CONTENT_TYPES['.html'] });
-      return fs.createReadStream(htmlPath).pipe(res);
+    if (pathname === '/') return redirect(res, '/draw');
+
+    if (pathname === '/admin/login') {
+      const session = ADMIN_PASSWORD ? readAdminSession(req) : null;
+      if (session?.u === ADMIN_USERNAME) return redirect(res, '/admin');
+      return serveHtml(res, 'login.html');
+    }
+
+    if (pathname === '/admin' || pathname === '/admin/') {
+      const session = ADMIN_PASSWORD ? readAdminSession(req) : null;
+      if (!session || session.u !== ADMIN_USERNAME) return redirect(res, '/admin/login');
+      return serveHtml(res, 'index.html');
+    }
+
+    // Public SPA routes. Tokenized speaker and judge pages remain private-by-link.
+    if (pathname === '/draw' || pathname === '/standings' || pathname.startsWith('/speaker/') || pathname.startsWith('/ballot/')) {
+      return serveHtml(res, 'public.html');
     }
 
     const filePath = safeJoinStatic(pathname);
     if (!filePath || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) return sendText(res, 404, 'Not found');
     const ext = path.extname(filePath).toLowerCase();
-    res.writeHead(200, { 'Content-Type': CONTENT_TYPES[ext] || 'application/octet-stream' });
+    const contentType = CONTENT_TYPES[ext] || 'application/octet-stream';
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      ...(ext === '.js' || ext === '.css' ? { 'Cache-Control': 'public, max-age=300' } : {}),
+      ...securityHeaders(contentType)
+    });
     fs.createReadStream(filePath).pipe(res);
   } catch (err) {
     console.error(err);
@@ -778,4 +1161,9 @@ server.listen(PORT, () => {
   console.log(`JADE Classics Tab running on http://localhost:${PORT}`);
   console.log(`Admin: http://localhost:${PORT}/admin`);
   console.log(`Public draw: http://localhost:${PORT}/draw`);
+  console.log(`Public standings: http://localhost:${PORT}/standings`);
+  if (!ADMIN_PASSWORD) console.warn('SECURITY: ADMIN_PASSWORD is not configured. Admin access is locked until it is set.');
+  if (!process.env.ADMIN_SESSION_SECRET) console.warn('SECURITY: ADMIN_SESSION_SECRET is not set. A derived fallback is being used.');
+  const email = emailProviderStatus();
+  console.log(`Email provider: ${email.provider} (${email.configured ? 'configured' : 'not configured'})`);
 });

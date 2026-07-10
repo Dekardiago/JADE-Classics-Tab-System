@@ -1,22 +1,24 @@
 /**
  * JADE Classics Tab - Google Forms / Sheets integration
  *
- * Use this in the Google Sheet that receives your Google Form responses.
- * Extensions → Apps Script → paste this file → set JADE_TAB_ENDPOINT → Save.
- * Then add an installable trigger: Triggers → Add Trigger → onFormSubmit → From spreadsheet → On form submit.
+ * In the Google Sheet receiving form responses:
+ * Extensions → Apps Script → paste this file.
+ * Set JADE_TAB_ENDPOINT and JADE_FORM_SECRET.
+ * Add an installable trigger: onFormSubmit → From spreadsheet → On form submit.
  */
 
 const JADE_TAB_ENDPOINT = 'https://your-domain.com/api/ballots/google-form';
+const JADE_FORM_SECRET = 'replace-with-the-same-secret-used-in-render';
 
 function onFormSubmit(e) {
   const namedValues = e.namedValues || {};
 
-  // Keep your Google Form question titles simple.
   // One-row-per-speaker example:
   // Round, Room, Speaker, Score, Rank, Judge, Side, Result, Notes
   //
-  // Whole-room form example:
-  // Round, Room, Judge, Speaker 1, Score 1, Rank 1, Notes 1, Speaker 2, Score 2, Rank 2, Notes 2, etc.
+  // Whole-room example:
+  // Round, Room, Judge, Speaker 1, Score 1, Rank 1, Notes 1,
+  // Speaker 2, Score 2, Rank 2, Notes 2, etc.
   const payload = {
     timestamp: new Date().toISOString(),
     ...namedValues
@@ -25,6 +27,9 @@ function onFormSubmit(e) {
   const response = UrlFetchApp.fetch(JADE_TAB_ENDPOINT, {
     method: 'post',
     contentType: 'application/json',
+    headers: {
+      'X-JADE-Form-Secret': JADE_FORM_SECRET
+    },
     payload: JSON.stringify(payload),
     muteHttpExceptions: true
   });

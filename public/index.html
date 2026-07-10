@@ -18,7 +18,9 @@
           </div>
         </div>
         <div class="top-actions">
+          <span class="security-pill">Admin session</span>
           <button class="ghost" id="saveBtn">Save</button>
+          <button class="ghost" id="logoutBtn">Log out</button>
           <button class="ghost danger" id="resetBtn">Reset</button>
         </div>
       </nav>
@@ -218,6 +220,20 @@
           </div>
           <button id="exportStatsBtn">Export stats CSV</button>
         </div>
+
+        <article class="card wide-card publishing-card">
+          <div>
+            <p class="eyebrow">Public release control</p>
+            <h3>Standings visibility</h3>
+            <p class="muted">Standings stay locked until the tab team deliberately publishes them. Changing this switch and saving updates the server-side public endpoint.</p>
+          </div>
+          <div class="publishing-actions">
+            <label class="checkline"><input id="publishStandingsToggle" type="checkbox" /> Make standings publicly viewable</label>
+            <span id="standingsPublishStatus" class="pill"></span>
+            <a class="button-like ghost" href="/standings" target="_blank" rel="noopener">Open public standings</a>
+          </div>
+        </article>
+
         <div class="table-wrap"><table id="statsTable"></table></div>
       </section>
 
@@ -228,7 +244,7 @@
             <p class="eyebrow">Tournament portals</p>
             <h2>Public, judge, and speaker URLs</h2>
           </div>
-          <button class="ghost" id="saveLinksReminderBtn" onclick="document.getElementById('saveBtn').click()">Save latest links</button>
+          <button class="ghost" id="saveLinksReminderBtn">Save latest links</button>
         </div>
         <p class="muted max-copy">Use these links when the app is hosted online. On your own laptop, <code>localhost</code> links only work on that same laptop. Once deployed, judges can submit ballots from their phones and speakers can view their own stats.</p>
         <div id="linksContent"></div>
@@ -239,6 +255,19 @@
         <div class="section-head">
           <div><p class="eyebrow">Direct communications</p><h2>Email private links</h2></div>
         </div>
+
+        <article class="card wide-card email-config-card">
+          <div>
+            <p class="eyebrow">Server configuration</p>
+            <h3 id="emailProviderTitle">Email provider</h3>
+            <p class="muted" id="emailProviderStatus">Loading provider status…</p>
+          </div>
+          <form id="testEmailForm" class="inline-email-test">
+            <input name="to" type="email" placeholder="Send a test email to…" required />
+            <button type="submit">Send test</button>
+          </form>
+        </article>
+
         <div class="two-col">
           <article class="card">
             <h3>Speaker links</h3>
@@ -253,7 +282,13 @@
             <div id="judgeEmailList" class="email-list"></div>
           </article>
         </div>
-        <article class="card wide-card"><p class="muted"><strong>Configuration:</strong> add <code>RESEND_API_KEY</code>, <code>EMAIL_FROM</code>, and <code>APP_BASE_URL</code> to Render. People without an email address are shown but cannot be selected.</p></article>
+
+        <article class="card wide-card">
+          <div class="section-head"><div><p class="eyebrow">Delivery log</p><h3>Recent email history</h3></div></div>
+          <div id="emailHistory" class="email-history"></div>
+        </article>
+
+        <article class="card wide-card"><p class="muted"><strong>Security note:</strong> Gmail app passwords, SMTP passwords, and Resend API keys belong only in Render environment variables. They are never stored in Supabase or exposed to the browser.</p></article>
       </section>
 
       <section class="panel" id="discord">

@@ -1,300 +1,88 @@
-# JADE Classics Tab
+# JADE Classics Tab System v0.4
 
-A multi-format debate tabulation web app designed for **JADE Classics**, where speakers enter as individuals and are re-grouped into format-specific teams every round.
+A multi-format debate tabulation system for JADE Classics, where competitors register as individuals and are grouped into temporary format-specific teams for each round.
 
-It supports:
+## New in v0.4
 
-- Individual speaker registration
-- Judge and room registration
-- Multi-format draws
-  - British Parliamentary
-  - World Schools
-  - American Parliamentary
-  - Iron Person VP
-  - Agalian, editable placeholder
-  - Custom formats
-- Random team generation by format
-- Teammate repeat avoidance across previous rounds where mathematically possible
-- Optional same-institution teammate avoidance
-- Room allocation
-- Chair and panel judge allocation
-- Public read-only draw page
-- Tokenized judge ballot pages
-- Whole-room ballot submission from a judge's own device
-- Tokenized personal speaker stat pages
-- Draw text copying
-- Draw JSON export
-- Manual ballot entry
-- CSV ballot import from Google Forms / Google Sheets
-- Live Google Forms integration through Google Apps Script
-- Speaker stats and ranking table
-- Speaker stats CSV export
-- Discord draw publishing by webhook
+- Password-protected `/admin` dashboard
+- Server-side protection for all admin APIs
+- Secure, HTTP-only admin session cookies
+- Login attempt rate limiting
+- Security headers and same-origin mutation checks
+- Root URL now redirects to the public draw instead of the admin dashboard
+- Public standings page at `/standings`
+- Standings remain locked until an administrator deliberately publishes them
+- Gmail, Outlook, custom SMTP, and Resend email support
+- Test-email tool and email delivery history
+- Google Form webhook secret support
+- Existing Supabase tournament data is migrated in place rather than reset
 
-## 1. Requirements
+## Public and private routes
 
-Install Node.js 18 or newer.
+| Route | Access |
+|---|---|
+| `/` | Redirects to `/draw` |
+| `/draw` | Public, when public draw publishing is enabled |
+| `/standings` | Public only after tab publishes standings |
+| `/speaker/<token>` | Private-by-link individual speaker portal |
+| `/ballot/<token>` | Private-by-link judge ballot portal |
+| `/admin/login` | Admin login |
+| `/admin` | Authenticated tab administrators only |
 
-No npm packages are required. The app uses only built-in Node modules.
+The server also protects the underlying admin APIs. Hiding navigation buttons is not the security model; unauthenticated requests to `/api/state`, email, Discord, reset, draw deletion, and other administrative endpoints are rejected.
 
-## 2. Run locally
+## Existing Supabase data
+
+This version preserves your existing:
+
+- speakers and their private tokens
+- judges and their ballot tokens
+- rooms
+- rounds and draws
+- ballots and ballot batches
+- Discord settings
+- speaker statistics
+
+The migration only adds missing settings and email-history fields. Do not press **Reset** unless you intend to erase the tournament state.
+
+## Install and run locally
+
+Requirements:
+
+- Node.js 18 or newer
+- npm
 
 ```bash
-cd jade-classics-tab
+npm install
 npm start
 ```
 
-Open the admin dashboard:
-
-```text
-http://localhost:3000/admin
-```
-
-The root URL also opens the admin dashboard:
+The app starts at:
 
 ```text
 http://localhost:3000
 ```
 
-The app stores tournament data in:
+Admin login:
 
 ```text
-data/store.json
+http://localhost:3000/admin/login
 ```
 
-## 3. New public and private-ish URLs
+For local testing, set environment variables before starting. On PowerShell:
 
-The app now has separate pages for non-tab users:
-
-| Page | Purpose |
-|---|---|
-| `/admin` | Full tab dashboard |
-| `/draw` | Public read-only latest draw |
-| `/ballot/<judge-token>` | Judge-specific room ballot page |
-| `/speaker/<speaker-token>` | Speaker-specific stats page |
-
-Go to the **Links** tab in the admin dashboard to copy or export:
-
-- the public draw link
-- all speaker stat links
-- all judge ballot links
-
-Important: when running locally, links beginning with `localhost` only work on that same computer. For judges and speakers to use their phones or laptops, deploy the app online first.
-
-
-## 3A. Deploy online for judges and speakers
-
-For public use, deploy the app to a Node.js host and make sure the `data` folder is persistent. The app saves tournament data in `store.json`.
-
-Recommended environment variable for hosted deployment:
-
-```text
-DATA_DIR=/var/data
+```powershell
+$env:ADMIN_USERNAME="admin"
+$env:ADMIN_PASSWORD="a-long-unique-password"
+$env:ADMIN_SESSION_SECRET="a-different-long-random-secret"
+npm start
 ```
 
-Or, if your host lets you mount a persistent disk/volume to the project folder, mount it to the folder that contains `store.json`.
+Admin access remains locked if `ADMIN_PASSWORD` is blank.
 
-For local development, no environment variables are needed.
+## Render environment variables
 
-## 4. Suggested workflow
-
-1. Add speakers, judges, and rooms.
-2. Click **Save**.
-3. Review or edit the debate format settings.
-4. Go to the **Draw** tab.
-5. Select the round format, enter the motion, and generate the round.
-6. The app auto-saves the generated draw.
-7. Share the `/draw` public page, or send the draw to Discord.
-8. Go to **Links** and send judges their ballot URLs.
-9. Judges submit the entire room ballot from their own device.
-10. Speakers can view their personal stat links.
-11. View the **Stats** tab for overall rankings.
-
-## 5. Whole-room judge ballot submission
-
-Each judge receives a URL like:
-
-```text
-https://your-domain.com/ballot/abc123token
-```
-
-That link only shows rooms assigned to that judge. A judge can:
-
-- choose the assigned room/round
-- enter every speaker score
-- enter every speaker rank
-- add notes per speaker
-- record team results
-- submit the entire room as one ballot package
-
-The app stores the submission as one ballot batch and also creates individual speaker ballot rows for stats.
-
-## 6. Personal speaker stat pages
-
-Each speaker receives a URL like:
-
-```text
-https://your-domain.com/speaker/xyz789token
-```
-
-The page shows:
-
-- rounds drawn
-- number of ballots received
-- average score
-- best score
-- room history
-- side/bench history
-- teammates
-- submitted ballot scores and ranks
-
-By default, detailed written ballot notes are hidden from speaker pages. This can be changed in `data/store.json` with:
-
-```json
-"showBallotFeedbackOnSpeakerPages": true
-```
-
-## 7. Format settings
-
-Each format has:
-
-- `teamSize`: number of individuals per team
-- `teamsPerDebate`: number of teams in each debate room
-- `sideLabels`: the side or bench names shown on the draw
-- `speakerPositions`: optional role labels
-
-The default settings are:
-
-| Format | Team size | Teams per debate | Sides |
-|---|---:|---:|---|
-| British Parliamentary | 2 | 4 | Opening Government, Opening Opposition, Closing Government, Closing Opposition |
-| World Schools | 3 | 2 | Proposition, Opposition |
-| American Parliamentary | 2 | 2 | Government, Opposition |
-| Iron Person VP | 1 | 2 | Proposition, Opposition |
-| Agalian | 3 | 2 | Government, Opposition |
-
-If your Agalian or Iron Person VP rules differ, edit them in the **Formats** tab before generating a draw.
-
-## 8. How teammate repeat avoidance works
-
-The draw engine creates teams according to the selected format and checks pairings against previous rounds.
-
-By default, it avoids **all past teammate pairings**, not only the immediately previous round. If the pool is too small and a perfect non-repeat draw is mathematically impossible, it creates the lowest-repeat draw it can and shows a warning.
-
-This is important for JADE Classics because speakers compete individually, but are placed into temporary teams depending on the round format.
-
-## 9. Ballot formatting
-
-### Recommended one-row-per-speaker CSV format
-
-```text
-Round,Room,Speaker,Score,Rank,Judge,Side,Result,Notes
-1,The Mace Room,Asha Brown,76.5,2,Germaine Barrett,Opening Government,Win,Clear extension
-```
-
-Accepted alternatives include:
-
-- Speaker / Speaker Name / Debater / Participant
-- Score / Speaker Score / Speaker Points / Points
-- Judge / Adjudicator / Chair
-- Side / Team Side / Bench
-- Result / Team Result / Win/Loss
-- Notes / Comments / Feedback
-
-### Room-level Google Form format
-
-The live Google Form endpoint also accepts one submission containing multiple speakers, using repeated numbered fields:
-
-```text
-Round
-Room
-Judge
-Speaker 1
-Score 1
-Rank 1
-Notes 1
-Speaker 2
-Score 2
-Rank 2
-Notes 2
-...
-```
-
-This is useful when a judge submits the whole room through Google Forms instead of the built-in `/ballot/<judge-token>` page.
-
-## 10. Google Forms integration
-
-### Simple method: CSV import
-
-Use a Google Form that writes responses to Google Sheets. Export the response sheet as CSV, then paste it into the **Ballots** tab.
-
-Recommended column names:
-
-```text
-Round, Room, Speaker, Score, Rank, Judge, Side, Result, Notes
-```
-
-### Live method: Google Apps Script
-
-1. Deploy this app somewhere public, for example Render, Railway, Fly.io, or a VPS.
-2. Open the Google Sheet that receives your form responses.
-3. Go to **Extensions → Apps Script**.
-4. Paste the contents of `google-form-apps-script.js`.
-5. Replace:
-
-```js
-const JADE_TAB_ENDPOINT = 'https://your-domain.com/api/ballots/google-form';
-```
-
-with your deployed app URL.
-
-6. Create an installable trigger:
-   - Function: `onFormSubmit`
-   - Event source: `From spreadsheet`
-   - Event type: `On form submit`
-
-## 11. Discord webhook setup
-
-1. In Discord, open the server channel.
-2. Channel settings → Integrations → Webhooks.
-3. Create a webhook and copy the URL.
-4. Paste it into the app’s **Discord** tab.
-5. Generate a draw, preview it, then click **Send latest draw**.
-
-Keep the webhook URL private. Anyone with the URL can post to that channel.
-
-## 12. Deployment notes
-
-This version is still intentionally lightweight. It is now much more tournament-ready, but for a high-stakes national tournament, the next upgrades should be:
-
-- proper tab-staff login
-- cloud database instead of `data/store.json`
-- judge conflict rules
-- institution conflict rules for judging
-- opponent repeat tracking
-- ballot validation per debate format
-- team rank/room rank calculations
-- break calculations and room brackets
-- automatic backups
-
-## 13. Data backup
-
-Before and after each round, copy or download:
-
-```text
-data/store.json
-```
-
-This is the tournament brain. Treat it like the mace, except less decorative and more catastrophic if lost.
-
-## Supabase / Render free storage setup
-
-This version can store tournament data in Supabase instead of Render's temporary filesystem.
-
-1. Create a Supabase project.
-2. Open **SQL Editor** and run the contents of `supabase-schema.sql`.
-3. In Supabase, copy your Project URL and your server-side secret/service-role key.
-4. In Render > your Web Service > Environment, add:
+Keep your current Supabase variables:
 
 ```text
 STORAGE_BACKEND=supabase
@@ -304,43 +92,170 @@ SUPABASE_TABLE=jade_app_state
 SUPABASE_STATE_ID=main
 ```
 
-5. Redeploy the Render service.
-6. Open `/admin`, add a test speaker, refresh the page, and confirm the speaker remains.
-
-The service-role key must stay server-side in Render environment variables. Do not paste it into public web pages, frontend JavaScript, Discord, or GitHub.
-
-## Version 0.3 communications and profile update
-
-This release preserves the existing Supabase state and adds fields through migration rather than resetting the database.
-
-### New features
-- Edit individual speaker and judge profiles after import.
-- Judge email, Discord handle, and Discord user ID fields.
-- Bulk or selected emailing of private speaker-stat and judge-ballot links.
-- Discord mentions using numeric Discord user IDs (`<@USER_ID>`).
-- Saved draw history with View and Delete controls.
-- Deleting a draw also removes ballots/batches tied to that draw and removes it from teammate-history calculations.
-
-### Email configuration on Render
-Create a free Resend account and add:
+Add the public URL:
 
 ```text
-RESEND_API_KEY=re_...
-EMAIL_FROM=JADE Classics <tab@your-verified-domain.com>
-APP_BASE_URL=https://your-render-service.onrender.com
+APP_BASE_URL=https://jade-classics-tab-system.onrender.com
 ```
 
-For initial testing, Resend may restrict recipients until a sending domain is verified. The service-role Supabase variables remain unchanged.
+### Admin security
 
-### Safe upgrade
-Do not reset the Supabase table. Push this code to the same GitHub repository and keep these Render variables unchanged:
+Add:
 
 ```text
-STORAGE_BACKEND=supabase
-SUPABASE_URL=...
-SUPABASE_SERVICE_ROLE_KEY=...
-SUPABASE_TABLE=jade_app_state
-SUPABASE_STATE_ID=main
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=replace-with-a-long-unique-password
+ADMIN_SESSION_SECRET=replace-with-a-separate-long-random-string
+ADMIN_SESSION_HOURS=12
+LOGIN_MAX_ATTEMPTS=8
 ```
 
-The `migrateState()` function adds missing email/Discord fields to existing speakers and judges without deleting participants, rounds, ballots, or links.
+Recommended:
+
+- Use at least 16 characters for `ADMIN_PASSWORD`.
+- Use a separate random value of 48+ characters for `ADMIN_SESSION_SECRET`.
+- Do not reuse your Gmail, Supabase, Render, or Discord password.
+- Do not commit either secret to GitHub.
+
+After saving the variables, select **Save, rebuild, and deploy** in Render.
+
+## Gmail email configuration
+
+Gmail requires a Google App Password, not your normal Gmail password.
+
+1. Enable two-step verification on the Google account.
+2. Create an App Password for the JADE Classics Tab System.
+3. Add these Render variables:
+
+```text
+EMAIL_PROVIDER=gmail
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=465
+SMTP_SECURE=true
+SMTP_USER=youraddress@gmail.com
+SMTP_PASS=your-16-character-google-app-password
+EMAIL_FROM=JADE Classics <youraddress@gmail.com>
+EMAIL_REPLY_TO=youraddress@gmail.com
+```
+
+Spaces shown in Google's app-password display can be omitted when entering the value in Render.
+
+The Gmail app password is stored only in Render environment variables. It is not written to Supabase and is never sent to the browser.
+
+Use **Email → Send test** before sending links in bulk.
+
+## Outlook email configuration
+
+```text
+EMAIL_PROVIDER=outlook
+SMTP_HOST=smtp.office365.com
+SMTP_PORT=587
+SMTP_SECURE=false
+SMTP_USER=youraddress@outlook.com
+SMTP_PASS=your-app-password-or-supported-smtp-password
+EMAIL_FROM=JADE Classics <youraddress@outlook.com>
+```
+
+Some Microsoft accounts or organisations disable SMTP authentication. In that case, use a supported app password, custom SMTP provider, or Resend.
+
+## Custom SMTP
+
+```text
+EMAIL_PROVIDER=smtp
+SMTP_HOST=smtp.your-provider.com
+SMTP_PORT=587
+SMTP_SECURE=false
+SMTP_USER=your-username
+SMTP_PASS=your-password
+EMAIL_FROM=JADE Classics <your-sender-address>
+```
+
+Use `SMTP_SECURE=true` for implicit TLS ports such as 465.
+
+## Resend alternative
+
+```text
+EMAIL_PROVIDER=resend
+RESEND_API_KEY=re_your_key
+EMAIL_FROM=JADE Classics <tab@your-verified-domain.org>
+```
+
+Resend normally requires a verified sending domain for production recipients.
+
+## Publishing and locking standings
+
+Standings are locked by default.
+
+To publish them:
+
+1. Sign in at `/admin`.
+2. Open **Stats**.
+3. Turn on **Make standings publicly viewable**.
+4. The setting saves immediately.
+5. Share `/standings`.
+
+Turn the switch off to lock the page again. The public endpoint enforces this server-side, so manually typing `/standings` does not bypass the lock.
+
+Speaker-specific pages at `/speaker/<token>` are separate private links and remain available to the person holding the token.
+
+## Admin-session behaviour
+
+- The session is stored in an HTTP-only cookie.
+- JavaScript cannot read the cookie.
+- The cookie uses `SameSite=Lax` and `Secure` on HTTPS.
+- Sessions expire after `ADMIN_SESSION_HOURS`.
+- Render restarts may require administrators to sign in again.
+- Repeated failed logins are temporarily rate-limited.
+
+Changing `ADMIN_PASSWORD` or `ADMIN_SESSION_SECRET` invalidates or prevents use of old credentials. With the explicit session secret, existing sessions may remain valid until expiry if only the password changes; change both to force a clean cutover.
+
+## Google Form ballot webhook protection
+
+Add this Render variable:
+
+```text
+GOOGLE_FORM_SECRET=replace-with-a-long-random-secret
+```
+
+Place the same value in:
+
+```javascript
+const JADE_FORM_SECRET = 'the-same-secret';
+```
+
+inside `google-form-apps-script.js`.
+
+The Apps Script sends the secret in the `X-JADE-Form-Secret` header. Submissions with the wrong secret are rejected.
+
+## Deployment update from GitHub
+
+After replacing your repository files with this version:
+
+```bash
+git add .
+git commit -m "Add secure admin login, SMTP email and controlled standings"
+git push origin main
+```
+
+Render should automatically redeploy. Because tournament data is stored in Supabase, a normal code redeploy does not delete the existing tournament state.
+
+## Recommended pre-tournament checks
+
+1. Confirm `/admin` redirects to `/admin/login` when logged out.
+2. Confirm the correct password opens `/admin`.
+3. Confirm `/api/state` returns `401` while logged out.
+4. Add or edit one test speaker and verify the data persists after refresh.
+5. Send a test email from the Email tab.
+6. Test one speaker private link.
+7. Test one judge whole-room ballot link.
+8. Verify `/standings` shows a locked message.
+9. Publish standings, verify the page opens, then lock it again.
+10. Test the Discord webhook.
+11. Export a backup before the tournament and after every round.
+
+## Important security notes
+
+- Never place `ADMIN_PASSWORD`, `ADMIN_SESSION_SECRET`, `SMTP_PASS`, `SUPABASE_SERVICE_ROLE_KEY`, `RESEND_API_KEY`, or `GOOGLE_FORM_SECRET` in browser files or GitHub.
+- Judge and speaker tokens act like private links. Send each link only to its intended recipient.
+- Anyone possessing a private token can open that private page, so regenerate tokens if a link is leaked.
+- The current system supports one administrator credential shared by the authorised tab team. It does not yet provide separate named admin accounts or role-based permissions.

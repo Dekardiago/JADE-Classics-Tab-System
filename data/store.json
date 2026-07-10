@@ -2,8 +2,8 @@
   "meta": {
     "appName": "JADE Classics Tab",
     "createdAt": "2026-07-09T04:23:52.993Z",
-    "updatedAt": "2026-07-10T04:45:27.604Z",
-    "version": "0.3.0-comms-editable-draw-history"
+    "updatedAt": "2026-07-10T12:38:16.647Z",
+    "version": "0.4.0-secure-admin-private-standings-smtp"
   },
   "settings": {
     "discordWebhookUrl": "",
@@ -11,7 +11,8 @@
     "avoidInstitutionClashesWithinTeams": false,
     "avoidAllPastTeamMates": true,
     "publishLatestDraw": true,
-    "showBallotFeedbackOnSpeakerPages": false
+    "showBallotFeedbackOnSpeakerPages": false,
+    "publishStandings": false
   },
   "participants": [],
   "judges": [],
@@ -106,5 +107,6 @@
   "rounds": [],
   "ballots": [],
   "ballotBatches": [],
-  "auditLog": []
+  "auditLog": [],
+  "emailHistory": []
 }

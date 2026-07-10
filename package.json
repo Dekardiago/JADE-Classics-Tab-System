@@ -1,7 +1,7 @@
 {
   "name": "jade-classics-tab",
-  "version": "0.1.0",
-  "description": "JADE Classics tabulation web app for multi-format individual debate competitions.",
+  "version": "0.4.0",
+  "description": "Secure JADE Classics multi-format debate tabulation web app with private portals, SMTP/Resend email, Discord, and publishable standings.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
@@ -18,5 +18,8 @@
   "license": "MIT",
   "engines": {
     "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "nodemailer": "^9.0.3"
   }
 }
