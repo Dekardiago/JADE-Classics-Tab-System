@@ -647,7 +647,24 @@ function computeStats() {
     ...row,
     avg: row.rounds ? row.total / row.rounds : 0,
     avgRank: row.ranks.length ? row.ranks.reduce((a, b) => a + b, 0) / row.ranks.length : null
-  })).sort((a, b) => b.avg - a.avg || b.total - a.total || a.name.localeCompare(b.name));
+  })).sort((a, b) => {
+    // Primary ranking: higher average speaker score.
+    const averageDifference = b.avg - a.avg;
+    if (averageDifference !== 0) return averageDifference;
+
+    // First tie-break: lower average room/speaker rank is better (1st before 2nd).
+    const aAverageRank = Number.isFinite(a.avgRank) ? a.avgRank : Number.POSITIVE_INFINITY;
+    const bAverageRank = Number.isFinite(b.avgRank) ? b.avgRank : Number.POSITIVE_INFINITY;
+    if (aAverageRank !== bAverageRank) return aAverageRank - bAverageRank;
+
+    // Remaining tie-breaks keep the ordering deterministic.
+    const totalDifference = b.total - a.total;
+    if (totalDifference !== 0) return totalDifference;
+    const aBest = Number.isFinite(a.best) ? a.best : Number.NEGATIVE_INFINITY;
+    const bBest = Number.isFinite(b.best) ? b.best : Number.NEGATIVE_INFINITY;
+    if (aBest !== bBest) return bBest - aBest;
+    return a.name.localeCompare(b.name);
+  });
 }
 
 function renderStats() {
@@ -1416,7 +1433,7 @@ function renderPublicStandings(rows, generatedAt) {
         <div><p class="eyebrow">Official release</p><h2>Speaker standings</h2></div>
         <span class="pill">Updated ${escapeHtml(new Date(generatedAt).toLocaleString())}</span>
       </div>
-      <p class="muted">Ranked by average speaker score, then total points. The tab team controls when this page is public.</p>
+      <p class="muted">Ranked by average speaker score, then lower average speaker rank (1st before 2nd), followed by total points. The tab team controls when this page is public.</p>
     </article>
     <article class="card wide-card">
       <div class="table-wrap">

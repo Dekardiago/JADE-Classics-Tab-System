@@ -7,9 +7,8 @@
  * Add an installable trigger: onFormSubmit → From spreadsheet → On form submit.
  */
 
-const JADE_TAB_ENDPOINT =
-  'https://jade-classics-tab-system.onrender.com/api/ballots/google-form';
-const JADE_FORM_SECRET = '5ea0f8d9bba3ddbb1ea9af71bfaefb8b6a8bf61a3bb40351ea7a703ef6ecb915';
+const JADE_TAB_ENDPOINT = 'https://your-domain.com/api/ballots/google-form';
+const JADE_FORM_SECRET = 'replace-with-the-same-secret-used-in-render';
 
 function onFormSubmit(e) {
   const namedValues = e.namedValues || {};

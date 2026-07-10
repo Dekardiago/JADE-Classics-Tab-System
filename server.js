@@ -182,7 +182,7 @@ function migrateState(input) {
     r.status ||= 'active';
   }
   state.meta.updatedAt = new Date().toISOString();
-  state.meta.version = '0.4.0-secure-admin-private-standings-smtp';
+  state.meta.version = '0.4.1-secure-admin-private-standings-smtp-stats-tiebreak';
   return state;
 }
 
@@ -561,7 +561,24 @@ function publicStandings(state) {
       averageRank: ranks.length ? ranks.reduce((sum, rank) => sum + rank, 0) / ranks.length : null,
       byes: (state.rounds || []).filter(r => (r.byes || []).includes(participant.id)).length
     };
-  }).sort((a, b) => b.average - a.average || b.total - a.total || a.name.localeCompare(b.name));
+  }).sort((a, b) => {
+    // Primary ranking: higher average speaker score.
+    const averageDifference = b.average - a.average;
+    if (averageDifference !== 0) return averageDifference;
+
+    // First tie-break: lower average room/speaker rank is better (1st before 2nd).
+    const aAverageRank = Number.isFinite(a.averageRank) ? a.averageRank : Number.POSITIVE_INFINITY;
+    const bAverageRank = Number.isFinite(b.averageRank) ? b.averageRank : Number.POSITIVE_INFINITY;
+    if (aAverageRank !== bAverageRank) return aAverageRank - bAverageRank;
+
+    // Remaining tie-breaks keep the ordering deterministic.
+    const totalDifference = b.total - a.total;
+    if (totalDifference !== 0) return totalDifference;
+    const aBest = Number.isFinite(a.best) ? a.best : Number.NEGATIVE_INFINITY;
+    const bBest = Number.isFinite(b.best) ? b.best : Number.NEGATIVE_INFINITY;
+    if (aBest !== bBest) return bBest - aBest;
+    return a.name.localeCompare(b.name);
+  });
 
   return rows.map((row, index) => ({ rank: index + 1, ...row }));
 }

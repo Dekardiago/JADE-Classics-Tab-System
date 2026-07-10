@@ -259,3 +259,7 @@ Render should automatically redeploy. Because tournament data is stored in Supab
 - Judge and speaker tokens act like private links. Send each link only to its intended recipient.
 - Anyone possessing a private token can open that private page, so regenerate tokens if a link is leaked.
 - The current system supports one administrator credential shared by the authorised tab team. It does not yet provide separate named admin accounts or role-based permissions.
+
+## v0.4.1 standings tie-break fix
+
+Speaker standings now sort tied average scores by **lower average speaker rank first**. For example, an average rank of `1.00` is correctly placed ahead of `2.00`. If the average score and average rank are both tied, the system then compares total points, best score, and finally name for deterministic ordering.
