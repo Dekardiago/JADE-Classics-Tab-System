@@ -45,6 +45,7 @@
         <button class="tab" data-tab="ballots">Ballots</button>
         <button class="tab" data-tab="stats">Stats</button>
         <button class="tab" data-tab="links">Links</button>
+        <button class="tab" data-tab="email">Email</button>
         <button class="tab" data-tab="discord">Discord</button>
       </aside>
 
@@ -66,7 +67,8 @@
               <input name="name" placeholder="Full name" required />
               <input name="institution" placeholder="Institution / school" />
               <input name="email" placeholder="Email" />
-              <input name="discord" placeholder="Discord handle" />
+              <input name="discord" placeholder="Discord handle (e.g. @name)" />
+              <input name="discordUserId" placeholder="Discord user ID (for actual tags)" />
               <button type="submit">Add speaker</button>
             </form>
             <div class="list" id="participantList"></div>
@@ -77,6 +79,9 @@
             <form id="judgeForm" class="stacked-form">
               <input name="name" placeholder="Full name" required />
               <input name="institution" placeholder="Institution / affiliation" />
+              <input name="email" type="email" placeholder="Email" />
+              <input name="discord" placeholder="Discord handle (e.g. @name)" />
+              <input name="discordUserId" placeholder="Discord user ID (for actual tags)" />
               <label class="checkline"><input name="chairCapable" type="checkbox" checked /> Can chair</label>
               <button type="submit">Add judge</button>
             </form>
@@ -96,7 +101,7 @@
 
         <article class="card wide-card">
           <h3>Bulk import speakers</h3>
-          <p class="muted">Paste one speaker per line, or CSV: <code>Name, Institution, Email, Discord</code>.</p>
+          <p class="muted">Paste one speaker per line, or CSV: <code>Name, Institution, Email, Discord Handle, Discord User ID</code>.</p>
           <textarea id="bulkSpeakers" rows="5" placeholder="Jane Brown, Campion College, jane@example.com, @jane"></textarea>
           <div class="button-row">
             <button id="bulkImportSpeakersBtn">Import speakers</button>
@@ -152,6 +157,11 @@
 
         <div class="notice" id="drawNotice"></div>
         <div id="drawOutput"></div>
+        <article class="card wide-card">
+          <div class="section-head"><div><p class="eyebrow">Saved draws</p><h3>Draw history</h3></div></div>
+          <p class="muted">View or delete a specific generated draw. Deleting a draw also removes ballots tied to it and removes it from teammate-history calculations.</p>
+          <div id="roundHistory" class="round-history"></div>
+        </article>
       </section>
 
       <section class="panel" id="ballots">
@@ -224,6 +234,28 @@
         <div id="linksContent"></div>
       </section>
 
+
+      <section class="panel" id="email">
+        <div class="section-head">
+          <div><p class="eyebrow">Direct communications</p><h2>Email private links</h2></div>
+        </div>
+        <div class="two-col">
+          <article class="card">
+            <h3>Speaker links</h3>
+            <p class="muted">Send each selected speaker their own private statistics URL.</p>
+            <div class="email-toolbar"><button id="selectAllSpeakersEmail" class="small ghost">Select all</button><button id="sendSpeakerEmailsBtn">Send selected</button></div>
+            <div id="speakerEmailList" class="email-list"></div>
+          </article>
+          <article class="card">
+            <h3>Judge links</h3>
+            <p class="muted">Send each selected judge their own room-ballot URL.</p>
+            <div class="email-toolbar"><button id="selectAllJudgesEmail" class="small ghost">Select all</button><button id="sendJudgeEmailsBtn">Send selected</button></div>
+            <div id="judgeEmailList" class="email-list"></div>
+          </article>
+        </div>
+        <article class="card wide-card"><p class="muted"><strong>Configuration:</strong> add <code>RESEND_API_KEY</code>, <code>EMAIL_FROM</code>, and <code>APP_BASE_URL</code> to Render. People without an email address are shown but cannot be selected.</p></article>
+      </section>
+
       <section class="panel" id="discord">
         <div class="section-head">
           <div>
@@ -247,6 +279,21 @@
       </section>
     </main>
   </div>
+
+
+  <dialog id="editPersonDialog" class="edit-dialog">
+    <form id="editPersonForm" method="dialog" class="stacked-form">
+      <div class="section-head"><div><p class="eyebrow">Profile editor</p><h3 id="editPersonTitle">Edit profile</h3></div><button type="button" class="ghost small" id="closeEditDialog">Close</button></div>
+      <input type="hidden" name="type" /><input type="hidden" name="id" />
+      <label>Name<input name="name" required /></label>
+      <label>Institution<input name="institution" /></label>
+      <label>Email<input name="email" type="email" /></label>
+      <label>Discord handle<input name="discord" placeholder="@displayname" /></label>
+      <label>Discord user ID<input name="discordUserId" placeholder="Numeric ID used for real Discord mentions" /></label>
+      <label class="checkline" id="editChairRow"><input name="chairCapable" type="checkbox" /> Can chair</label>
+      <button type="submit">Save profile</button>
+    </form>
+  </dialog>
 
   <div id="toast" role="status" aria-live="polite"></div>
 

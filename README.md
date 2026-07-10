@@ -308,3 +308,39 @@ SUPABASE_STATE_ID=main
 6. Open `/admin`, add a test speaker, refresh the page, and confirm the speaker remains.
 
 The service-role key must stay server-side in Render environment variables. Do not paste it into public web pages, frontend JavaScript, Discord, or GitHub.
+
+## Version 0.3 communications and profile update
+
+This release preserves the existing Supabase state and adds fields through migration rather than resetting the database.
+
+### New features
+- Edit individual speaker and judge profiles after import.
+- Judge email, Discord handle, and Discord user ID fields.
+- Bulk or selected emailing of private speaker-stat and judge-ballot links.
+- Discord mentions using numeric Discord user IDs (`<@USER_ID>`).
+- Saved draw history with View and Delete controls.
+- Deleting a draw also removes ballots/batches tied to that draw and removes it from teammate-history calculations.
+
+### Email configuration on Render
+Create a free Resend account and add:
+
+```text
+RESEND_API_KEY=re_...
+EMAIL_FROM=JADE Classics <tab@your-verified-domain.com>
+APP_BASE_URL=https://your-render-service.onrender.com
+```
+
+For initial testing, Resend may restrict recipients until a sending domain is verified. The service-role Supabase variables remain unchanged.
+
+### Safe upgrade
+Do not reset the Supabase table. Push this code to the same GitHub repository and keep these Render variables unchanged:
+
+```text
+STORAGE_BACKEND=supabase
+SUPABASE_URL=...
+SUPABASE_SERVICE_ROLE_KEY=...
+SUPABASE_TABLE=jade_app_state
+SUPABASE_STATE_ID=main
+```
+
+The `migrateState()` function adds missing email/Discord fields to existing speakers and judges without deleting participants, rounds, ballots, or links.

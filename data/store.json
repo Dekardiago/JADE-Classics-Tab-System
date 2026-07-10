@@ -2,8 +2,8 @@
   "meta": {
     "appName": "JADE Classics Tab",
     "createdAt": "2026-07-09T04:23:52.993Z",
-    "updatedAt": "2026-07-09T05:05:31.966Z",
-    "version": "0.2.0-room-ballots-public-links"
+    "updatedAt": "2026-07-10T04:45:27.604Z",
+    "version": "0.3.0-comms-editable-draw-history"
   },
   "settings": {
     "discordWebhookUrl": "",

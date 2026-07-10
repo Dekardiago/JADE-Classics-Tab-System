@@ -21,6 +21,9 @@ const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || proce
 const SUPABASE_TABLE = process.env.SUPABASE_TABLE || 'jade_app_state';
 const SUPABASE_STATE_ID = process.env.SUPABASE_STATE_ID || 'main';
 const STORAGE_BACKEND = process.env.STORAGE_BACKEND || (SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY ? 'supabase' : 'file');
+const RESEND_API_KEY = process.env.RESEND_API_KEY || '';
+const EMAIL_FROM = process.env.EMAIL_FROM || 'JADE Classics <onboarding@resend.dev>';
+const APP_BASE_URL = (process.env.APP_BASE_URL || '').replace(/\/$/, '');
 
 const CONTENT_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -139,19 +142,25 @@ function migrateState(input) {
     p.id ||= crypto.randomUUID();
     p.status ||= 'active';
     p.publicToken ||= token();
+    p.email ||= '';
+    p.discord ||= '';
+    p.discordUserId ||= '';
   }
   for (const j of state.judges) {
     j.id ||= crypto.randomUUID();
     j.status ||= 'active';
     j.ballotToken ||= token();
     j.chairCapable ??= true;
+    j.email ||= '';
+    j.discord ||= '';
+    j.discordUserId ||= '';
   }
   for (const r of state.rooms) {
     r.id ||= crypto.randomUUID();
     r.status ||= 'active';
   }
   state.meta.updatedAt = new Date().toISOString();
-  state.meta.version ||= '0.2.0-room-ballots-public-links';
+  state.meta.version = '0.3.0-comms-editable-draw-history';
   return state;
 }
 
@@ -239,7 +248,7 @@ function sendJson(res, status, payload) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
+    'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type'
   });
   res.end(body);
@@ -249,7 +258,7 @@ function sendText(res, status, text, contentType = 'text/plain; charset=utf-8') 
   res.writeHead(status, {
     'Content-Type': contentType,
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
+    'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type'
   });
   res.end(text);
@@ -508,12 +517,46 @@ function findTeamSideForParticipant(division, participantId) {
   return { teamId: '', side: '' };
 }
 
+
+function appOrigin(req) {
+  if (APP_BASE_URL) return APP_BASE_URL;
+  const proto = req.headers['x-forwarded-proto'] || 'http';
+  return `${proto}://${req.headers.host}`;
+}
+
+function escapeEmailHtml(value = '') {
+  return String(value).replace(/[&<>\"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#039;'}[ch]));
+}
+
+async function sendEmailViaResend({ to, subject, html, text }) {
+  if (!RESEND_API_KEY) throw new Error('Email is not configured. Add RESEND_API_KEY in Render.');
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from: EMAIL_FROM, to: Array.isArray(to) ? to : [to], subject, html, text })
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload.message || `Email provider returned ${response.status}.`);
+  return payload;
+}
+
+function privateLinkEmail({ name, role, url }) {
+  const safeName = escapeEmailHtml(name);
+  const safeUrl = escapeEmailHtml(url);
+  const roleLabel = role === 'judge' ? 'judge ballot portal' : 'personal speaker statistics portal';
+  return {
+    subject: `Your JADE Classics ${role === 'judge' ? 'ballot' : 'private stats'} link`,
+    text: `Hello ${name},\n\nYour private JADE Classics ${roleLabel} is:\n${url}\n\nPlease keep this link private.`,
+    html: `<div style="font-family:Arial,sans-serif;max-width:620px;margin:auto;color:#171717"><h2 style="color:#9b6518">JADE Classics</h2><p>Hello ${safeName},</p><p>Your private ${roleLabel} is ready.</p><p><a href="${safeUrl}" style="display:inline-block;background:#b77a20;color:white;text-decoration:none;padding:12px 18px;border-radius:8px;font-weight:700">Open private portal</a></p><p style="word-break:break-all;color:#555">${safeUrl}</p><p>Please keep this link private.</p></div>`
+  };
+}
+
 async function postDiscordWebhook(webhookUrl, content, embeds = []) {
   if (!webhookUrl || !/^https:\/\/discord\.com\/api\/webhooks\//i.test(webhookUrl)) throw new Error('A valid Discord webhook URL is required.');
   const response = await fetch(webhookUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'JADE Classics Tab', content, embeds })
+    body: JSON.stringify({ username: 'JADE Classics Tab', content, embeds, allowed_mentions: { parse: ['everyone', 'users'] } })
   });
   if (!response.ok) throw new Error(`Discord returned ${response.status}: ${await response.text().catch(() => '')}`);
   return true;
@@ -648,6 +691,47 @@ async function handleApi(req, res, pathname) {
     state.auditLog.push({ id: crypto.randomUUID(), at: new Date().toISOString(), type: 'ballot-created', source: safeBallot.source, ballotId: safeBallot.id });
     await writeStore(state);
     return sendJson(res, 200, { ok: true, ballot: safeBallot });
+  }
+
+
+  if (pathname === '/api/email/private-links' && req.method === 'POST') {
+    const body = await parseBody(req);
+    const state = await readStore();
+    const origin = appOrigin(req);
+    const role = body.role === 'judge' ? 'judge' : 'speaker';
+    const ids = Array.isArray(body.ids) ? body.ids : [];
+    const source = role === 'judge' ? state.judges : state.participants;
+    const selected = ids.length ? source.filter(item => ids.includes(item.id)) : source;
+    const recipients = selected.filter(item => String(item.email || '').trim());
+    if (!recipients.length) return sendJson(res, 400, { ok: false, error: `No ${role} email addresses are available.` });
+    const results = [];
+    for (const item of recipients) {
+      const url = role === 'judge' ? `${origin}/ballot/${item.ballotToken}` : `${origin}/speaker/${item.publicToken}`;
+      const message = privateLinkEmail({ name: item.name, role, url });
+      try {
+        const sent = await sendEmailViaResend({ to: item.email.trim(), ...message });
+        results.push({ id: item.id, name: item.name, email: item.email, ok: true, providerId: sent.id || '' });
+      } catch (err) {
+        results.push({ id: item.id, name: item.name, email: item.email, ok: false, error: err.message });
+      }
+    }
+    state.auditLog.push({ id: crypto.randomUUID(), at: new Date().toISOString(), type: 'private-links-emailed', role, sent: results.filter(r => r.ok).length, failed: results.filter(r => !r.ok).length });
+    await writeStore(state);
+    return sendJson(res, results.some(r => r.ok) ? 200 : 400, { ok: results.some(r => r.ok), sent: results.filter(r => r.ok).length, failed: results.filter(r => !r.ok).length, results });
+  }
+
+  const roundDeleteMatch = pathname.match(/^\/api\/rounds\/([^/]+)$/);
+  if (roundDeleteMatch && req.method === 'DELETE') {
+    const state = await readStore();
+    const round = state.rounds.find(r => r.id === roundDeleteMatch[1]);
+    if (!round) return sendJson(res, 404, { ok: false, error: 'Draw not found.' });
+    const ballotCount = state.ballots.filter(b => b.roundId === round.id).length;
+    state.rounds = state.rounds.filter(r => r.id !== round.id);
+    state.ballots = state.ballots.filter(b => b.roundId !== round.id);
+    state.ballotBatches = state.ballotBatches.filter(b => b.roundId !== round.id);
+    state.auditLog.push({ id: crypto.randomUUID(), at: new Date().toISOString(), type: 'round-deleted', roundId: round.id, roundName: round.name, removedBallots: ballotCount });
+    const saved = await writeStore(state);
+    return sendJson(res, 200, { ok: true, state: saved, removedBallots: ballotCount });
   }
 
   if (pathname === '/api/discord/draw' && req.method === 'POST') {

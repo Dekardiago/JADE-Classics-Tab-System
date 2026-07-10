@@ -22,6 +22,22 @@ const api = {
     if (!res.ok) throw new Error('Could not reset');
     return res.json();
   },
+  async sendEmails(payload) {
+    const res = await fetch('/api/email/private-links', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const json = await res.json();
+    if (!res.ok || !json.ok) throw new Error(json.error || 'Email send failed');
+    return json;
+  },
+  async deleteRound(roundId) {
+    const res = await fetch(`/api/rounds/${encodeURIComponent(roundId)}`, { method: 'DELETE' });
+    const json = await res.json();
+    if (!res.ok || !json.ok) throw new Error(json.error || 'Could not delete draw');
+    return json;
+  },
   async sendDiscord(payload) {
     const res = await fetch('/api/discord/draw', {
       method: 'POST',
@@ -320,6 +336,7 @@ function setTab(tabName) {
   if (tabName === 'stats') renderStats();
   if (tabName === 'discord') renderDiscordPreview();
   if (tabName === 'links') renderLinks();
+  if (tabName === 'email') renderEmailCentre();
 }
 
 function render() {
@@ -330,9 +347,11 @@ function render() {
   renderFormats();
   renderDrawControls();
   renderDrawOutput();
+  renderRoundHistory();
   renderBallots();
   renderStats();
   renderLinks();
+  renderEmailCentre();
   renderDiscordPreview();
 }
 
@@ -345,13 +364,13 @@ function renderLists() {
   renderCollection('#participantList', state.participants || [], item => `
     <div>
       <strong>${escapeHtml(item.name)}</strong>
-      <small>${escapeHtml([item.institution, item.email, item.discord].filter(Boolean).join(' • ') || 'No extra details')}</small>
+      <small>${escapeHtml([item.institution, item.email, item.discord, item.discordUserId ? `Discord ID ${item.discordUserId}` : ''].filter(Boolean).join(' • ') || 'No extra details')}</small>
     </div>`, 'participant');
 
   renderCollection('#judgeList', state.judges || [], item => `
     <div>
       <strong>${escapeHtml(item.name)}</strong>
-      <small>${escapeHtml([item.institution, item.chairCapable !== false ? 'Chair-capable' : 'Panel only'].filter(Boolean).join(' • '))}</small>
+      <small>${escapeHtml([item.institution, item.email, item.discord, item.discordUserId ? `Discord ID ${item.discordUserId}` : '', item.chairCapable !== false ? 'Chair-capable' : 'Panel only'].filter(Boolean).join(' • '))}</small>
     </div>`, 'judge');
 
   renderCollection('#roomList', state.rooms || [], item => `
@@ -372,6 +391,7 @@ function renderCollection(selector, items, template, type) {
     <div class="list-item ${item.status === 'inactive' ? 'inactive' : ''}">
       ${template(item)}
       <div class="item-actions">
+        ${type !== 'room' ? `<button class="small ghost" data-edit-${type}="${item.id}">Edit</button>` : ''}
         <button class="small ghost" data-toggle-${type}="${item.id}">${item.status === 'inactive' ? 'Activate' : 'Bench'}</button>
         <button class="small ghost danger" data-delete-${type}="${item.id}">Delete</button>
       </div>
@@ -513,6 +533,24 @@ function renderDivision(div, round) {
       </div>
     </article>
   `;
+}
+
+
+function renderRoundHistory() {
+  const root = $('#roundHistory');
+  if (!root) return;
+  const rounds = [...(state.rounds || [])].sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+  if (!rounds.length) {
+    root.innerHTML = `<p class="muted empty-card">No saved draws yet.</p>`;
+    return;
+  }
+  root.innerHTML = rounds.map(round => {
+    const ballotCount = (state.ballots || []).filter(b => b.roundId === round.id).length;
+    return `<div class="round-history-item ${latestGeneratedRound?.id === round.id ? 'selected' : ''}">
+      <div><strong>${escapeHtml(round.name || `Round ${round.roundNumber}`)}</strong><small>${escapeHtml(round.formatName || '')} • ${round.divisions?.length || 0} room(s) • ${ballotCount} ballot record(s)</small><small>Generated ${escapeHtml(new Date(round.createdAt || Date.now()).toLocaleString())}</small></div>
+      <div class="item-actions"><button class="small ghost" data-view-round="${round.id}">View</button><button class="small ghost danger" data-delete-round="${round.id}">Delete</button></div>
+    </div>`;
+  }).join('');
 }
 
 function renderBallots() {
@@ -672,6 +710,41 @@ function renderLinkCards(rows, emptyMessage) {
   `;
 }
 
+
+function renderEmailCentre() {
+  const speakerRoot = $('#speakerEmailList');
+  const judgeRoot = $('#judgeEmailList');
+  if (speakerRoot) speakerRoot.innerHTML = renderEmailRows(state.participants || [], 'speaker');
+  if (judgeRoot) judgeRoot.innerHTML = renderEmailRows(state.judges || [], 'judge');
+}
+
+function renderEmailRows(items, role) {
+  if (!items.length) return `<p class="muted empty-card">No ${role}s added yet.</p>`;
+  return items.map(item => `<label class="email-person ${item.email ? '' : 'disabled'}">
+    <input type="checkbox" data-email-role="${role}" value="${item.id}" ${item.email ? '' : 'disabled'} />
+    <span><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.email || 'No email address — edit profile first')}</small></span>
+  </label>`).join('');
+}
+
+function openEditDialog(type, id) {
+  const collection = type === 'participant' ? state.participants : state.judges;
+  const item = collection.find(x => x.id === id);
+  const dialog = $('#editPersonDialog');
+  const form = $('#editPersonForm');
+  if (!item || !dialog || !form) return;
+  form.elements.type.value = type;
+  form.elements.id.value = item.id;
+  form.elements.name.value = item.name || '';
+  form.elements.institution.value = item.institution || '';
+  form.elements.email.value = item.email || '';
+  form.elements.discord.value = item.discord || '';
+  form.elements.discordUserId.value = item.discordUserId || '';
+  form.elements.chairCapable.checked = item.chairCapable !== false;
+  $('#editChairRow').hidden = type !== 'judge';
+  $('#editPersonTitle').textContent = `Edit ${type === 'judge' ? 'judge' : 'speaker'}`;
+  dialog.showModal();
+}
+
 function initialsFromName(name = '') {
   const parts = String(name).trim().split(/\s+/).filter(Boolean);
   if (!parts.length) return 'JC';
@@ -802,12 +875,39 @@ function drawToText(round = latestRoundLocal()) {
   return lines.join('\n');
 }
 
+
+function discordMentionForSpeaker(id) {
+  const person = state.participants.find(p => p.id === id);
+  return person?.discordUserId ? `<@${person.discordUserId}>` : getPersonName(id);
+}
+
+function discordMentionForJudge(id) {
+  const judge = state.judges.find(j => j.id === id);
+  return judge?.discordUserId ? `<@${judge.discordUserId}>` : getJudgeName(id);
+}
+
+function roundDiscordMentionLine(round) {
+  const ids = new Set();
+  for (const div of round?.divisions || []) {
+    for (const team of div.teams || []) for (const id of team.members || []) {
+      const uid = state.participants.find(p => p.id === id)?.discordUserId;
+      if (uid) ids.add(uid);
+    }
+    const judgeIds = [div.judges?.chairId, ...(div.judges?.panelIds || [])].filter(Boolean);
+    for (const id of judgeIds) {
+      const uid = state.judges.find(j => j.id === id)?.discordUserId;
+      if (uid) ids.add(uid);
+    }
+  }
+  return [...ids].map(id => `<@${id}>`).join(' ');
+}
+
 function drawToDiscordEmbeds(round) {
   if (!round) return [];
   const fields = (round.divisions || []).slice(0, 24).map(div => {
-    const teams = (div.teams || []).map(team => `**${team.label}:** ${team.members.map(getPersonName).join(' / ')}`).join('\n');
-    const chair = div.judges?.chairId ? getJudgeName(div.judges.chairId) : 'TBA';
-    const panel = div.judges?.panelIds?.length ? `\nPanel: ${div.judges.panelIds.map(getJudgeName).join(', ')}` : '';
+    const teams = (div.teams || []).map(team => `**${team.label}:** ${team.members.map(discordMentionForSpeaker).join(' / ')}`).join('\n');
+    const chair = div.judges?.chairId ? discordMentionForJudge(div.judges.chairId) : 'TBA';
+    const panel = div.judges?.panelIds?.length ? `\nPanel: ${div.judges.panelIds.map(discordMentionForJudge).join(', ')}` : '';
     return { name: `${div.roomName}${div.location ? ` — ${div.location}` : ''}`.slice(0, 256), value: `Chair: ${chair}${panel}\n${teams}`.slice(0, 1024), inline: false };
   });
   if (round.byes?.length) fields.push({ name: 'Byes', value: round.byes.map(getPersonName).join(', ').slice(0, 1024), inline: false });
@@ -897,7 +997,7 @@ function bindEvents() {
   $('#participantForm')?.addEventListener('submit', async e => {
     e.preventDefault();
     const data = Object.fromEntries(new FormData(e.currentTarget).entries());
-    addEntity('participant', { name: data.name.trim(), institution: data.institution.trim(), email: data.email.trim(), discord: data.discord.trim() });
+    addEntity('participant', { name: data.name.trim(), institution: data.institution.trim(), email: data.email.trim(), discord: data.discord.trim(), discordUserId: (data.discordUserId || '').trim() });
     e.currentTarget.reset();
     await save(true);
   });
@@ -905,7 +1005,7 @@ function bindEvents() {
   $('#judgeForm')?.addEventListener('submit', async e => {
     e.preventDefault();
     const fd = new FormData(e.currentTarget);
-    addEntity('judge', { name: fd.get('name').trim(), institution: (fd.get('institution') || '').trim(), chairCapable: Boolean(fd.get('chairCapable')) });
+    addEntity('judge', { name: fd.get('name').trim(), institution: (fd.get('institution') || '').trim(), email: (fd.get('email') || '').trim(), discord: (fd.get('discord') || '').trim(), discordUserId: (fd.get('discordUserId') || '').trim(), chairCapable: Boolean(fd.get('chairCapable')) });
     e.currentTarget.reset();
     e.currentTarget.querySelector('[name="chairCapable"]').checked = true;
     await save(true);
@@ -929,6 +1029,24 @@ function bindEvents() {
     for (const [datasetKey, type] of mappings) {
       if (target.dataset[datasetKey]) datasetKey.startsWith('toggle') ? toggleEntity(type, target.dataset[datasetKey]) : deleteEntity(type, target.dataset[datasetKey]);
     }
+    if (target.dataset.editParticipant) openEditDialog('participant', target.dataset.editParticipant);
+    if (target.dataset.editJudge) openEditDialog('judge', target.dataset.editJudge);
+    if (target.dataset.viewRound) {
+      latestGeneratedRound = state.rounds.find(r => r.id === target.dataset.viewRound) || null;
+      renderDrawOutput(); renderRoundHistory();
+      document.getElementById('drawOutput')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    if (target.dataset.deleteRound) {
+      const round = state.rounds.find(r => r.id === target.dataset.deleteRound);
+      const related = (state.ballots || []).filter(b => b.roundId === target.dataset.deleteRound).length;
+      if (!confirm(`Delete ${round?.name || 'this draw'}? ${related ? `This also deletes ${related} linked ballot record(s).` : 'This removes it from teammate history.'}`)) return;
+      try {
+        const result = await api.deleteRound(target.dataset.deleteRound);
+        state = result.state;
+        if (latestGeneratedRound?.id === target.dataset.deleteRound) latestGeneratedRound = null;
+        render(); toast('Draw deleted');
+      } catch (err) { toast(err.message); }
+    }
     if (target.dataset.copyLink) {
       await navigator.clipboard.writeText(target.dataset.copyLink);
       toast('Link copied');
@@ -949,9 +1067,9 @@ function bindEvents() {
     const rows = parseCsv(text.includes(',') ? text : text.split('\n').map(line => line.trim()).filter(Boolean).map(line => `${line},,,`).join('\n'));
     let count = 0;
     for (const row of rows) {
-      const [name, institution = '', email = '', discord = ''] = row;
+      const [name, institution = '', email = '', discord = '', discordUserId = ''] = row;
       if (!name || name.toLowerCase() === 'name') continue;
-      state.participants.push({ id: uid(), publicToken: makeToken(), name, institution, email, discord, status: 'active' });
+      state.participants.push({ id: uid(), publicToken: makeToken(), name, institution, email, discord, discordUserId, status: 'active' });
       count++;
     }
     $('#bulkSpeakers').value = '';
@@ -1070,6 +1188,44 @@ function bindEvents() {
     downloadText('jade-classics-speaker-stats.csv', csv, 'text/csv');
   });
 
+
+  $('#closeEditDialog')?.addEventListener('click', () => $('#editPersonDialog')?.close());
+  $('#editPersonForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    const type = fd.get('type');
+    const collection = type === 'judge' ? state.judges : state.participants;
+    const item = collection.find(x => x.id === fd.get('id'));
+    if (!item) return toast('Profile not found');
+    item.name = String(fd.get('name') || '').trim();
+    item.institution = String(fd.get('institution') || '').trim();
+    item.email = String(fd.get('email') || '').trim();
+    item.discord = String(fd.get('discord') || '').trim();
+    item.discordUserId = String(fd.get('discordUserId') || '').trim().replace(/\D/g, '');
+    if (type === 'judge') item.chairCapable = Boolean(fd.get('chairCapable'));
+    addAudit(`${type}-edited`, { id: item.id, name: item.name });
+    await save(true); $('#editPersonDialog')?.close(); render(); toast('Profile updated');
+  });
+
+  const toggleEmailSelection = role => {
+    const boxes = $$(`[data-email-role="${role}"]:not(:disabled)`);
+    const shouldCheck = boxes.some(box => !box.checked);
+    boxes.forEach(box => box.checked = shouldCheck);
+  };
+  $('#selectAllSpeakersEmail')?.addEventListener('click', () => toggleEmailSelection('speaker'));
+  $('#selectAllJudgesEmail')?.addEventListener('click', () => toggleEmailSelection('judge'));
+  async function sendSelectedPrivateLinks(role) {
+    const ids = $$(`[data-email-role="${role}"]:checked`).map(box => box.value);
+    if (!ids.length) return toast('Select at least one person with an email address');
+    if (!confirm(`Send ${ids.length} private ${role} link email(s)?`)) return;
+    try {
+      const result = await api.sendEmails({ role, ids });
+      toast(`Sent ${result.sent}; failed ${result.failed}`);
+    } catch (err) { toast(err.message); }
+  }
+  $('#sendSpeakerEmailsBtn')?.addEventListener('click', () => sendSelectedPrivateLinks('speaker'));
+  $('#sendJudgeEmailsBtn')?.addEventListener('click', () => sendSelectedPrivateLinks('judge'));
+
   $('#discordWebhook')?.addEventListener('input', e => {
     state.settings.discordWebhookUrl = e.currentTarget.value.trim();
   });
@@ -1080,7 +1236,7 @@ function bindEvents() {
     try {
       await api.sendDiscord({
         webhookUrl: state.settings.discordWebhookUrl,
-        content: `@everyone The ${round.name || `Round ${round.roundNumber}`} draw is live. May the best arguments survive contact with POIs.\n${linkFor('/draw')}`,
+        content: `@everyone The ${round.name || `Round ${round.roundNumber}`} draw is live.\n${roundDiscordMentionLine(round)}\n${linkFor('/draw')}`.trim(),
         embeds: drawToDiscordEmbeds(round)
       });
       toast('Sent to Discord');

@@ -609,3 +609,46 @@ a { color: var(--gold-2); }
     height: 2.45rem;
   }
 }
+
+/* Profile editing, email centre, and saved draw history */
+.round-history,
+.email-list {
+  display: grid;
+  gap: .65rem;
+}
+.round-history-item,
+.email-person {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .85rem;
+  padding: .8rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: rgba(0,0,0,.14);
+}
+.round-history-item.selected { border-color: var(--gold); }
+.round-history-item > div:first-child,
+.email-person span { display: grid; gap: .18rem; min-width: 0; }
+.round-history-item small,
+.email-person small { color: var(--muted); }
+.email-person { justify-content: flex-start; cursor: pointer; }
+.email-person input { width: auto; flex: 0 0 auto; }
+.email-person.disabled { opacity: .5; cursor: not-allowed; }
+.email-toolbar { display: flex; justify-content: space-between; gap: .65rem; margin-bottom: .8rem; }
+.edit-dialog {
+  width: min(560px, calc(100vw - 2rem));
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: #17130f;
+  color: var(--text);
+  padding: 1.1rem;
+  box-shadow: 0 28px 90px rgba(0,0,0,.6);
+}
+.edit-dialog::backdrop { background: rgba(0,0,0,.72); backdrop-filter: blur(4px); }
+.edit-dialog form { margin: 0; }
+@media (max-width: 680px) {
+  .round-history-item { align-items: flex-start; flex-direction: column; }
+  .round-history-item .item-actions { width: 100%; }
+  .round-history-item .item-actions button { flex: 1; }
+}
