@@ -263,3 +263,22 @@ Render should automatically redeploy. Because tournament data is stored in Supab
 ## v0.4.1 standings tie-break fix
 
 Speaker standings now sort tied average scores by **lower average speaker rank first**. For example, an average rank of `1.00` is correctly placed ahead of `2.00`. If the average score and average rank are both tied, the system then compares total points, best score, and finally name for deterministic ordering.
+
+
+## v0.4.2 email diagnostics
+
+This build surfaces the actual provider error instead of the generic `Email send failed` message. It also removes accidental spaces from Gmail App Passwords and logs safe SMTP diagnostic fields in Render without logging the password.
+
+## v0.4.3 ballot-aware bye status
+
+A speaker is no longer treated as having a bye for a round once the system has a ballot for that speaker in that same round. This supports supplemental arrangements such as placing otherwise-unallocated BP speakers into an iron-person debate.
+
+The reconciliation applies to:
+
+- manual ballot entry
+- CSV ballot imports
+- judge room-ballot submissions
+- Google Form/API ballot submissions
+- previously saved ballots already in Supabase
+
+When the new version first reads the existing Supabase state, it automatically removes obsolete bye entries and updates the round's bye warning. A scored supplemental ballot also counts as round participation for future draw-priority calculations and on the speaker's personal participation history, even when the speaker was not in the original generated room allocation.

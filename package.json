@@ -1,6 +1,6 @@
 {
   "name": "jade-classics-tab",
-  "version": "0.4.1",
+  "version": "0.4.3",
   "description": "Secure JADE Classics multi-format debate tabulation web app with private portals, SMTP/Resend email, Discord, and publishable standings.",
   "main": "server.js",
   "scripts": {

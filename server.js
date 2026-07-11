@@ -27,7 +27,9 @@ const SMTP_HOST = process.env.SMTP_HOST || (EMAIL_PROVIDER === 'gmail' ? 'smtp.g
 const SMTP_PORT = Number(process.env.SMTP_PORT || (EMAIL_PROVIDER === 'gmail' ? 465 : 587));
 const SMTP_SECURE = String(process.env.SMTP_SECURE ?? (SMTP_PORT === 465 ? 'true' : 'false')).toLowerCase() === 'true';
 const SMTP_USER = process.env.SMTP_USER || '';
-const SMTP_PASS = process.env.SMTP_PASS || '';
+const SMTP_PASS_RAW = process.env.SMTP_PASS || '';
+// Google displays App Passwords in four groups. Remove accidental spaces only for Gmail.
+const SMTP_PASS = EMAIL_PROVIDER === 'gmail' ? SMTP_PASS_RAW.replace(/\s+/g, '') : SMTP_PASS_RAW;
 const EMAIL_FROM = process.env.EMAIL_FROM || (SMTP_USER ? `JADE Classics <${SMTP_USER}>` : '');
 const EMAIL_REPLY_TO = process.env.EMAIL_REPLY_TO || '';
 const APP_BASE_URL = (process.env.APP_BASE_URL || '').replace(/\/$/, '');
@@ -143,6 +145,46 @@ function defaultState() {
   };
 }
 
+
+function ballotParticipantId(ballot, state, participantNameMap) {
+  const directId = String(ballot?.participantId || '').trim();
+  if (directId && (state.participants || []).some(p => p.id === directId)) return directId;
+  const normalizedName = String(ballot?.speakerName || '').trim().toLowerCase();
+  return normalizedName ? (participantNameMap.get(normalizedName) || '') : '';
+}
+
+function reconcileByeStatuses(state) {
+  const participantNameMap = new Map(
+    (state.participants || []).map(p => [String(p.name || '').trim().toLowerCase(), p.id])
+  );
+  const ballotsByRound = new Map();
+
+  for (const ballot of state.ballots || []) {
+    const roundId = String(ballot?.roundId || '').trim();
+    if (!roundId) continue;
+    const participantId = ballotParticipantId(ballot, state, participantNameMap);
+    if (!participantId) continue;
+    if (!ballotsByRound.has(roundId)) ballotsByRound.set(roundId, new Set());
+    ballotsByRound.get(roundId).add(participantId);
+  }
+
+  for (const round of state.rounds || []) {
+    const recordedParticipants = ballotsByRound.get(String(round.id || '')) || new Set();
+    const originalByes = Array.isArray(round.byes) ? round.byes : [];
+    round.byes = [...new Set(originalByes.filter(Boolean))]
+      .filter(participantId => !recordedParticipants.has(participantId));
+
+    const nonByeWarnings = (Array.isArray(round.warnings) ? round.warnings : [])
+      .filter(warning => !/speaker\(s\).*(received|remain marked with).*bye/i.test(String(warning)));
+    if (round.byes.length) {
+      nonByeWarnings.push(`${round.byes.length} speaker(s) remain marked with a bye because no scored ballot is recorded for them in this round.`);
+    }
+    round.warnings = nonByeWarnings;
+  }
+
+  return state;
+}
+
 function migrateState(input) {
   const state = input && typeof input === 'object' ? input : defaultState();
   state.meta ||= {};
@@ -181,8 +223,9 @@ function migrateState(input) {
     r.id ||= crypto.randomUUID();
     r.status ||= 'active';
   }
+  reconcileByeStatuses(state);
   state.meta.updatedAt = new Date().toISOString();
-  state.meta.version = '0.4.1-secure-admin-private-standings-smtp-stats-tiebreak';
+  state.meta.version = '0.4.3-ballot-aware-byes';
   return state;
 }
 
@@ -511,6 +554,32 @@ function statsForSpeaker(participant, state) {
       }
     }
   }
+  const recordedRoundIds = new Set(roundsDebated.map(entry => entry.roundId));
+  for (const ballot of ballots) {
+    const roundId = String(ballot.roundId || '').trim();
+    if (!roundId || recordedRoundIds.has(roundId)) continue;
+    const round = (state.rounds || []).find(r => r.id === roundId);
+    const judgeName = ballot.judgeName || (ballot.judgeId ? state.judges.find(j => j.id === ballot.judgeId)?.name || '' : '');
+    roundsDebated.push({
+      roundId,
+      roundName: round?.name || ballot.roundName || 'Supplemental round',
+      roundNumber: round?.roundNumber ?? null,
+      formatName: ballot.formatName || round?.formatName || 'Supplemental / Iron-person',
+      motion: round?.motion || ballot.motion || '',
+      roomName: ballot.roomName || 'Supplemental debate',
+      side: ballot.teamSide || 'Solo / supplemental',
+      teammates: [],
+      judges: judgeName ? [judgeName] : [],
+      supplemental: true
+    });
+    recordedRoundIds.add(roundId);
+  }
+  roundsDebated.sort((a, b) => {
+    const aNumber = Number.isFinite(Number(a.roundNumber)) ? Number(a.roundNumber) : Number.POSITIVE_INFINITY;
+    const bNumber = Number.isFinite(Number(b.roundNumber)) ? Number(b.roundNumber) : Number.POSITIVE_INFINITY;
+    return aNumber - bNumber || String(a.roundName || '').localeCompare(String(b.roundName || ''));
+  });
+
   const scores = ballots.map(b => Number(b.speakerScore)).filter(n => !Number.isNaN(n));
   const ranks = ballots.map(b => Number(b.rank)).filter(n => !Number.isNaN(n) && n > 0);
   return {
@@ -750,9 +819,26 @@ async function sendEmailViaResend({ to, subject, html, text }) {
   return { id: payload.id || '', provider: 'resend' };
 }
 
+function friendlySmtpError(err) {
+  const code = String(err?.code || '');
+  const responseCode = Number(err?.responseCode || 0);
+  const response = String(err?.response || err?.message || 'Unknown SMTP error');
+
+  if (code === 'EAUTH' || responseCode === 534 || responseCode === 535 || /application-specific password|username and password not accepted|invalid credentials/i.test(response)) {
+    return new Error(`Gmail authentication failed. Confirm SMTP_USER is the full Gmail address and SMTP_PASS is a Google App Password—not the normal Gmail password. Google response: ${response}`);
+  }
+  if (code === 'ETIMEDOUT' || code === 'ECONNECTION' || code === 'ESOCKET' || /timed out|connection refused|socket/i.test(response)) {
+    return new Error(`The app could not connect to ${SMTP_HOST}:${SMTP_PORT}. Check SMTP_HOST, SMTP_PORT and SMTP_SECURE in Render. Technical detail: ${response}`);
+  }
+  if (code === 'EENVELOPE' || /recipient|mailbox|address/i.test(response)) {
+    return new Error(`The recipient or sender email address was rejected. Technical detail: ${response}`);
+  }
+  return new Error(`SMTP send failed${code ? ` (${code})` : ''}. ${response}`);
+}
+
 async function sendEmailViaSmtp({ to, subject, html, text }) {
-  if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
-    throw new Error('SMTP email is not configured. Check SMTP_HOST, SMTP_USER, SMTP_PASS, and EMAIL_FROM in Render.');
+  if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS || !EMAIL_FROM) {
+    throw new Error('SMTP email is not configured. Check SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASS, and EMAIL_FROM in Render.');
   }
   const nodemailer = require('nodemailer');
   smtpTransport ||= nodemailer.createTransport({
@@ -765,17 +851,35 @@ async function sendEmailViaSmtp({ to, subject, html, text }) {
     maxMessages: 100,
     connectionTimeout: 15000,
     greetingTimeout: 15000,
-    socketTimeout: 30000
+    socketTimeout: 30000,
+    tls: { servername: SMTP_HOST }
   });
-  const result = await smtpTransport.sendMail({
-    from: EMAIL_FROM,
-    to,
-    subject,
-    html,
-    text,
-    ...(EMAIL_REPLY_TO ? { replyTo: EMAIL_REPLY_TO } : {})
-  });
-  return { id: result.messageId || '', provider: EMAIL_PROVIDER };
+  try {
+    const result = await smtpTransport.sendMail({
+      from: EMAIL_FROM,
+      to,
+      subject,
+      html,
+      text,
+      ...(EMAIL_REPLY_TO ? { replyTo: EMAIL_REPLY_TO } : {})
+    });
+    return { id: result.messageId || '', provider: EMAIL_PROVIDER };
+  } catch (err) {
+    console.error('SMTP send failed:', {
+      provider: EMAIL_PROVIDER,
+      host: SMTP_HOST,
+      port: SMTP_PORT,
+      secure: SMTP_SECURE,
+      user: SMTP_USER,
+      code: err?.code,
+      command: err?.command,
+      responseCode: err?.responseCode,
+      response: err?.response,
+      message: err?.message
+    });
+    smtpTransport = null;
+    throw friendlySmtpError(err);
+  }
 }
 
 async function sendEmailMessage(message) {
@@ -1079,8 +1183,11 @@ async function handleApi(req, res, pathname) {
     state.emailHistory = state.emailHistory.slice(-500);
     state.auditLog.push({ id: crypto.randomUUID(), at: sentAt, type: 'private-links-emailed', role, provider: provider.provider, sent: results.filter(r => r.ok).length, failed: results.filter(r => !r.ok).length });
     await writeStore(state);
-    return sendJson(res, results.some(r => r.ok) ? 200 : 400, {
-      ok: results.some(r => r.ok),
+    const anySent = results.some(r => r.ok);
+    const firstFailure = results.find(r => !r.ok)?.error || '';
+    return sendJson(res, anySent ? 200 : 400, {
+      ok: anySent,
+      error: anySent ? '' : (firstFailure || 'All email attempts failed.'),
       provider: provider.provider,
       sent: results.filter(r => r.ok).length,
       failed: results.filter(r => !r.ok).length,

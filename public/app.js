@@ -48,7 +48,10 @@ const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     }, { adminMutation: true });
-    if (!res.ok || !json.ok) throw new Error(json.error || 'Email send failed');
+    if (!res.ok || !json.ok) {
+      const firstFailure = Array.isArray(json.results) ? json.results.find(item => !item.ok)?.error : '';
+      throw new Error(json.error || firstFailure || 'Email send failed');
+    }
     return json;
   },
   async testEmail(to) {
@@ -259,9 +262,24 @@ function buildTeams(participants, teamSize, forbiddenPairs, avoidInstitutions) {
   return best;
 }
 
+function participantHasBallotInRound(participant, roundId) {
+  const normalizedName = String(participant.name || '').trim().toLowerCase();
+  return (state.ballots || []).some(ballot =>
+    ballot.roundId === roundId && (
+      ballot.participantId === participant.id ||
+      String(ballot.speakerName || '').trim().toLowerCase() === normalizedName
+    )
+  );
+}
+
 function participantDrawPriority(participant) {
   const byes = (state.rounds || []).filter(r => (r.byes || []).includes(participant.id)).length;
-  const roundsDebated = (state.rounds || []).filter(r => JSON.stringify(r.divisions || []).includes(participant.id)).length;
+  const roundsDebated = (state.rounds || []).filter(round => {
+    const wasDrawn = (round.divisions || []).some(div =>
+      (div.teams || []).some(team => (team.members || []).includes(participant.id))
+    );
+    return wasDrawn || participantHasBallotInRound(participant, round.id);
+  }).length;
   return byes * -100 + roundsDebated;
 }
 
@@ -1510,7 +1528,7 @@ function renderSpeakerStatsPage(data) {
         </div>
       </div>
       <div class="speaker-stat-grid">
-        <div class="stat"><span>${s.roundsDebated}</span><small>Rounds drawn</small></div>
+        <div class="stat"><span>${s.roundsDebated}</span><small>Rounds participated</small></div>
         <div class="stat"><span>${s.ballots}</span><small>Ballots received</small></div>
         <div class="stat"><span>${avg}</span><small>Average score</small></div>
         <div class="stat"><span>${best}</span><small>Best score</small></div>
@@ -1521,7 +1539,7 @@ function renderSpeakerStatsPage(data) {
 
     <article class="card wide-card">
       <div class="section-head link-head">
-        <div><p class="eyebrow">Draw history</p><h3>Rounds</h3></div>
+        <div><p class="eyebrow">Participation history</p><h3>Rounds</h3></div>
         <span class="pill">${rounds.length} round(s)</span>
       </div>
       ${rounds.length ? `<div class="round-card-grid">${rounds.map(r => `
@@ -1535,7 +1553,7 @@ function renderSpeakerStatsPage(data) {
           <p><strong>Teammates:</strong> ${escapeHtml(r.teammates.join(', ') || 'Solo')}</p>
           ${r.motion ? `<p><strong>Motion:</strong> ${escapeHtml(r.motion)}</p>` : ''}
         </div>
-      `).join('')}</div>` : `<p class="muted empty-card">No rounds have been drawn for this speaker yet.</p>`}
+      `).join('')}</div>` : `<p class="muted empty-card">No round participation has been recorded for this speaker yet.</p>`}
     </article>
 
     <article class="card wide-card">
