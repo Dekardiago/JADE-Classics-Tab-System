@@ -604,21 +604,72 @@ function renderRoundHistory() {
   }).join('');
 }
 
+function ballotSubmissionKey(ballot) {
+  if (ballot.ballotBatchId) return `batch:${ballot.ballotBatchId}`;
+  return `single:${ballot.id}`;
+}
+
+function ballotDuplicateSignature(ballot) {
+  const round = String(ballot.roundId || ballot.roundName || ballot.round || '').trim().toLowerCase();
+  const room = String(ballot.divisionId || ballot.roomId || ballot.roomName || '').trim().toLowerCase();
+  const judge = String(ballot.judgeId || ballot.judgeName || '').trim().toLowerCase();
+  const speaker = String(ballot.participantId || ballot.speakerName || '').trim().toLowerCase();
+  return [round, room, judge, speaker].join('|');
+}
+
+function likelyDuplicateBallotIds() {
+  const groups = new Map();
+  for (const ballot of state.ballots || []) {
+    const signature = ballotDuplicateSignature(ballot);
+    if (!signature.replaceAll('|', '')) continue;
+    if (!groups.has(signature)) groups.set(signature, []);
+    groups.get(signature).push(ballot);
+  }
+  const ids = new Set();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    // Multiple records in the same room-ballot batch are expected, not duplicates.
+    const submissions = new Set(group.map(ballotSubmissionKey));
+    if (submissions.size < 2) continue;
+    group.forEach(ballot => ids.add(ballot.id));
+  }
+  return ids;
+}
+
 function renderBallots() {
   const table = $('#ballotsTable');
   if (!table) return;
-  const ballots = [...(state.ballots || [])].reverse().slice(0, 160);
+  const duplicateIds = likelyDuplicateBallotIds();
+  const duplicatesOnly = Boolean($('#duplicateBallotsOnly')?.checked);
+  let ballots = [...(state.ballots || [])].reverse();
+  if (duplicatesOnly) ballots = ballots.filter(ballot => duplicateIds.has(ballot.id));
+  ballots = ballots.slice(0, 300);
+
+  const summary = $('#ballotManagementSummary');
+  if (summary) {
+    const duplicateSubmissionKeys = new Set(
+      (state.ballots || []).filter(ballot => duplicateIds.has(ballot.id)).map(ballotSubmissionKey)
+    );
+    summary.className = duplicateSubmissionKeys.size ? 'notice warning' : 'notice success';
+    summary.textContent = duplicateSubmissionKeys.size
+      ? `${duplicateSubmissionKeys.size} submission(s) are flagged as possible duplicates. Review the round, room, judge and speaker before deleting.`
+      : 'No likely duplicate ballot submissions detected.';
+  }
+
   if (!ballots.length) {
-    table.innerHTML = `<tbody><tr><td class="muted">No ballots yet.</td></tr></tbody>`;
+    table.innerHTML = `<tbody><tr><td class="muted">${duplicatesOnly ? 'No likely duplicates found.' : 'No ballots yet.'}</td></tr></tbody>`;
     return;
   }
   table.innerHTML = `
-    <thead><tr><th>Round</th><th>Room</th><th>Speaker</th><th>Score</th><th>Rank</th><th>Judge</th><th>Side</th><th>Source</th></tr></thead>
+    <thead><tr><th>Status</th><th>Round</th><th>Room</th><th>Speaker</th><th>Score</th><th>Rank</th><th>Judge</th><th>Side</th><th>Source</th><th>Submitted</th><th>Actions</th></tr></thead>
     <tbody>
       ${ballots.map(b => {
         const round = state.rounds.find(r => r.id === b.roundId);
         const participant = state.participants.find(p => p.id === b.participantId);
-        return `<tr>
+        const isDuplicate = duplicateIds.has(b.id);
+        const batchSize = b.ballotBatchId ? (state.ballots || []).filter(x => x.ballotBatchId === b.ballotBatchId).length : 1;
+        return `<tr class="${isDuplicate ? 'duplicate-ballot-row' : ''}">
+          <td>${isDuplicate ? '<span class="pill danger-pill">Possible duplicate</span>' : '<span class="pill">Recorded</span>'}</td>
           <td>${escapeHtml(round?.name || b.roundName || b.round || 'Unknown')}</td>
           <td>${escapeHtml(b.roomName || '')}</td>
           <td>${escapeHtml(participant?.name || b.speakerName || 'Unknown')}</td>
@@ -627,6 +678,14 @@ function renderBallots() {
           <td>${escapeHtml(b.judgeName || (b.judgeId ? getJudgeName(b.judgeId) : ''))}</td>
           <td>${escapeHtml(b.teamSide || '')}</td>
           <td>${escapeHtml(b.source || 'manual')}</td>
+          <td>${b.createdAt ? escapeHtml(new Date(b.createdAt).toLocaleString()) : ''}</td>
+          <td>
+            <div class="item-actions ballot-actions">
+              ${b.ballotBatchId
+                ? `<button class="small ghost danger" data-delete-ballot-batch="${escapeHtml(b.ballotBatchId)}" title="Deletes all ${batchSize} records in this room submission">Delete room submission (${batchSize})</button>`
+                : `<button class="small ghost danger" data-delete-ballot="${escapeHtml(b.id)}">Delete ballot</button>`}
+            </div>
+          </td>
         </tr>`;
       }).join('')}
     </tbody>
@@ -1288,6 +1347,39 @@ function bindEvents() {
     await save(true);
     render();
     toast(`${count} ballot(s) imported`);
+  });
+
+  $('#duplicateBallotsOnly')?.addEventListener('change', renderBallots);
+
+  $('#ballotsTable')?.addEventListener('click', async e => {
+    const deleteBallotId = e.target.dataset.deleteBallot;
+    const deleteBatchId = e.target.dataset.deleteBallotBatch;
+    if (!deleteBallotId && !deleteBatchId) return;
+
+    if (deleteBatchId) {
+      const related = (state.ballots || []).filter(ballot => ballot.ballotBatchId === deleteBatchId);
+      const batch = (state.ballotBatches || []).find(item => item.id === deleteBatchId);
+      const description = `${batch?.roundName || related[0]?.roundName || 'this round'}, ${batch?.roomName || related[0]?.roomName || 'this room'}`;
+      if (!confirm(`Delete the entire room ballot submission for ${description}? This removes ${related.length} speaker result(s) and may change standings or bye status.`)) return;
+      state.ballots = (state.ballots || []).filter(ballot => ballot.ballotBatchId !== deleteBatchId);
+      state.ballotBatches = (state.ballotBatches || []).filter(item => item.id !== deleteBatchId);
+      addAudit('ballot-batch-deleted', { ballotBatchId: deleteBatchId, removedBallots: related.length });
+      await save(true);
+      render();
+      toast(`Room ballot submission deleted (${related.length} records)`);
+      return;
+    }
+
+    const ballot = (state.ballots || []).find(item => item.id === deleteBallotId);
+    if (!ballot) return toast('Ballot not found');
+    const speaker = state.participants.find(item => item.id === ballot.participantId)?.name || ballot.speakerName || 'this speaker';
+    const round = state.rounds.find(item => item.id === ballot.roundId)?.name || ballot.roundName || 'this round';
+    if (!confirm(`Delete ${speaker}'s ballot for ${round}? This may change standings or restore a bye status.`)) return;
+    state.ballots = (state.ballots || []).filter(item => item.id !== deleteBallotId);
+    addAudit('ballot-deleted', { ballotId: deleteBallotId, participantId: ballot.participantId || '', roundId: ballot.roundId || '' });
+    await save(true);
+    render();
+    toast('Ballot deleted');
   });
 
   $('#downloadBallotTemplateBtn')?.addEventListener('click', () => {

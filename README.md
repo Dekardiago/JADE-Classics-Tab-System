@@ -282,3 +282,15 @@ The reconciliation applies to:
 - previously saved ballots already in Supabase
 
 When the new version first reads the existing Supabase state, it automatically removes obsolete bye entries and updates the round's bye warning. A scored supplemental ballot also counts as round participation for future draw-priority calculations and on the speaker's personal participation history, even when the speaker was not in the original generated room allocation.
+
+## v0.4.4 ballot management
+
+The Ballots panel now supports:
+
+- deleting an individual manual/imported ballot record;
+- deleting an entire room-ballot submission as one unit;
+- identifying likely duplicate submissions using round, room, judge and speaker identity;
+- filtering the ballot table to likely duplicates only;
+- audit-log entries for ballot and room-submission deletion.
+
+Deleting a ballot recalculates standings and the ballot-aware bye status from the remaining records. Existing Supabase data is preserved during deployment.

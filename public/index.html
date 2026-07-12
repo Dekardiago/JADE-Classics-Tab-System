@@ -207,7 +207,14 @@
         </article>
 
         <article class="card wide-card">
-          <h3>Recent ballots</h3>
+          <div class="section-head compact-head">
+            <div>
+              <h3>Ballot management</h3>
+              <p class="muted">Review submissions, identify likely duplicates, and delete either one ballot record or an entire room submission.</p>
+            </div>
+            <label class="inline-check"><input id="duplicateBallotsOnly" type="checkbox" /> Show likely duplicates only</label>
+          </div>
+          <div id="ballotManagementSummary" class="notice"></div>
           <div class="table-wrap"><table id="ballotsTable"></table></div>
         </article>
       </section>

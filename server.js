@@ -225,7 +225,7 @@ function migrateState(input) {
   }
   reconcileByeStatuses(state);
   state.meta.updatedAt = new Date().toISOString();
-  state.meta.version = '0.4.3-ballot-aware-byes';
+  state.meta.version = '0.4.4-ballot-management';
   return state;
 }
 
