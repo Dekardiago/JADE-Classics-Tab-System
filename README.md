@@ -1,3 +1,21 @@
+
+## v0.5 Results & Analytics
+
+The admin **Stats** section is now a full Results & Analytics control centre with:
+
+- speaker scores and ranks shown round-by-round;
+- total, mean, median, high, low, range, average rank and population standard deviation;
+- effective bye counts that disappear when a scored ballot exists for that round;
+- Iron Person ballot indicators where the ballot or format identifies the round as Iron Person;
+- institution, format, status, judge, room and round filters;
+- sortable speaker standings and score-progression charts;
+- round-by-round ballot review;
+- judge scoring statistics;
+- institution standings;
+- CSV export, Excel-compatible multi-sheet workbook export, clipboard export, and a complete printable tournament report.
+
+The **Export PDF** and **Tournament report** controls open the browser print dialog. Choose **Save as PDF** to produce the PDF file. The Excel export is an Excel XML workbook saved with an `.xls` extension and contains standings, one worksheet per round, judge statistics and institution statistics.
+
 # JADE Classics Tab System v0.4
 
 A multi-format debate tabulation system for JADE Classics, where competitors register as individuals and are grouped into temporary format-specific teams for each round.

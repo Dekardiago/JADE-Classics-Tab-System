@@ -2,8 +2,8 @@
   "meta": {
     "appName": "JADE Classics Tab",
     "createdAt": "2026-07-09T04:23:52.993Z",
-    "updatedAt": "2026-07-10T12:38:16.647Z",
-    "version": "0.4.0-secure-admin-private-standings-smtp"
+    "updatedAt": "2026-07-22T02:41:44.525Z",
+    "version": "0.4.4-ballot-management"
   },
   "settings": {
     "discordWebhookUrl": "",

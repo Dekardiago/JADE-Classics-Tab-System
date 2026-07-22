@@ -220,19 +220,26 @@
       </section>
 
       <section class="panel" id="stats">
-        <div class="section-head">
+        <div class="section-head analytics-header">
           <div>
-            <p class="eyebrow">Speaker table</p>
-            <h2>Stats and rankings</h2>
+            <p class="eyebrow">Results control centre</p>
+            <h2>Results &amp; Analytics</h2>
+            <p class="muted">Review round-by-round scores, rankings, consistency, judging patterns and exportable tournament records.</p>
           </div>
-          <button id="exportStatsBtn">Export stats CSV</button>
+          <div class="analytics-export-actions">
+            <button id="exportAnalyticsCsvBtn">Export CSV</button>
+            <button class="ghost" id="exportAnalyticsExcelBtn">Export Excel</button>
+            <button class="ghost" id="exportAnalyticsPdfBtn">Export PDF</button>
+            <button class="ghost" id="copyAnalyticsBtn">Copy table</button>
+            <button class="ghost" id="tournamentReportBtn">Tournament report</button>
+          </div>
         </div>
 
         <article class="card wide-card publishing-card">
           <div>
             <p class="eyebrow">Public release control</p>
             <h3>Standings visibility</h3>
-            <p class="muted">Standings stay locked until the tab team deliberately publishes them. Changing this switch and saving updates the server-side public endpoint.</p>
+            <p class="muted">Standings stay locked until the tab team deliberately publishes them.</p>
           </div>
           <div class="publishing-actions">
             <label class="checkline"><input id="publishStandingsToggle" type="checkbox" /> Make standings publicly viewable</label>
@@ -241,9 +248,52 @@
           </div>
         </article>
 
-        <div class="table-wrap"><table id="statsTable"></table></div>
-      </section>
+        <article class="card wide-card analytics-filter-card">
+          <div class="analytics-filters">
+            <label>Search speaker<input id="analyticsSearch" placeholder="Name or institution" /></label>
+            <label>Institution<select id="analyticsInstitutionFilter"><option value="">All institutions</option></select></label>
+            <label>Format<select id="analyticsFormatFilter"><option value="">All formats</option></select></label>
+            <label>Status<select id="analyticsStatusFilter"><option value="">All speakers</option><option value="active">Active only</option><option value="inactive">Inactive only</option></select></label>
+          </div>
+        </article>
 
+        <div class="analytics-subtabs" role="tablist">
+          <button class="analytics-subtab active" data-analytics-tab="speakers">Speaker performance</button>
+          <button class="analytics-subtab" data-analytics-tab="rounds">Round breakdown</button>
+          <button class="analytics-subtab" data-analytics-tab="statistics">Statistics</button>
+          <button class="analytics-subtab" data-analytics-tab="judges">Judge statistics</button>
+          <button class="analytics-subtab" data-analytics-tab="institutions">Institutions</button>
+        </div>
+
+        <div id="analyticsSpeakersPanel" class="analytics-panel active">
+          <div class="analytics-summary-grid" id="analyticsSummaryCards"></div>
+          <div class="table-wrap analytics-table-wrap"><table id="statsTable"></table></div>
+        </div>
+
+        <div id="analyticsRoundsPanel" class="analytics-panel">
+          <article class="card wide-card compact-card">
+            <div class="analytics-filters">
+              <label>Round<select id="analyticsRoundSelect"></select></label>
+              <label>Judge<select id="analyticsJudgeFilter"><option value="">All judges</option></select></label>
+              <label>Room<select id="analyticsRoomFilter"><option value="">All rooms</option></select></label>
+            </div>
+          </article>
+          <div class="table-wrap"><table id="roundBreakdownTable"></table></div>
+        </div>
+
+        <div id="analyticsStatisticsPanel" class="analytics-panel">
+          <div class="analytics-chart-grid">
+            <article class="card wide-card">
+              <div class="section-head compact-head"><div><p class="eyebrow">Score movement</p><h3>Speaker progression</h3></div><select id="progressionSpeakerSelect"></select></div>
+              <div id="speakerProgressionChart" class="analytics-chart"></div>
+            </article>
+          </div>
+          <div class="table-wrap"><table id="statisticsTable"></table></div>
+        </div>
+
+        <div id="analyticsJudgesPanel" class="analytics-panel"><div class="table-wrap"><table id="judgeStatsTable"></table></div></div>
+        <div id="analyticsInstitutionsPanel" class="analytics-panel"><div class="table-wrap"><table id="institutionStatsTable"></table></div></div>
+      </section>
 
       <section class="panel" id="links">
         <div class="section-head">

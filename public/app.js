@@ -692,84 +692,290 @@ function renderBallots() {
   `;
 }
 
+let analyticsActiveTab = 'speakers';
+let analyticsSort = { key: 'avg', direction: 'desc' };
+
+function roundLabel(round) {
+  return round?.name || (round?.roundNumber ? `Round ${round.roundNumber}` : 'Unknown round');
+}
+
+function ballotRoundId(ballot) {
+  if (ballot.roundId) return ballot.roundId;
+  const needle = String(ballot.roundName || ballot.round || '').trim().toLowerCase();
+  return (state.rounds || []).find(r => roundLabel(r).toLowerCase() === needle || String(r.roundNumber) === needle)?.id || '';
+}
+
+function formatShortName(round) {
+  const format = state.formats?.[round?.formatKey];
+  return format?.shortName || round?.formatName || round?.formatKey || '';
+}
+
+function median(values) {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+function standardDeviation(values) {
+  if (!values.length) return null;
+  const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+  return Math.sqrt(values.reduce((sum, value) => sum + ((value - mean) ** 2), 0) / values.length);
+}
+
+function ballotLooksIronPerson(ballot, round) {
+  const text = [ballot.teamSide, ballot.position, ballot.source, ballot.notes, round?.formatName, round?.formatKey].filter(Boolean).join(' ').toLowerCase();
+  return text.includes('iron');
+}
+
 function computeStats() {
+  const rounds = [...(state.rounds || [])].sort((a, b) => (Number(a.roundNumber) || 0) - (Number(b.roundNumber) || 0));
   const map = new Map();
   for (const p of state.participants || []) {
     map.set(p.id, {
-      id: p.id,
-      publicToken: p.publicToken,
-      name: p.name,
-      institution: p.institution || '',
-      rounds: 0,
-      total: 0,
-      avg: 0,
-      ranks: [],
-      best: null,
-      byes: (state.rounds || []).filter(r => (r.byes || []).includes(p.id)).length
+      id: p.id, publicToken: p.publicToken, name: p.name, institution: p.institution || '', status: p.status || 'active',
+      scores: [], ranks: [], roundResults: {}, formatKeys: new Set(), byes: 0, ironRounds: 0
     });
   }
-
   for (const ballot of state.ballots || []) {
     const id = ballot.participantId || lookupParticipantId(ballot.speakerName);
     if (!id || !map.has(id)) continue;
     const row = map.get(id);
-    const score = Number(ballot.speakerScore) || 0;
-    row.rounds += 1;
-    row.total += score;
-    row.best = row.best === null ? score : Math.max(row.best, score);
-    if (ballot.rank) row.ranks.push(Number(ballot.rank));
+    const score = Number(ballot.speakerScore);
+    if (!Number.isFinite(score)) continue;
+    const rid = ballotRoundId(ballot) || `unlinked-${ballot.id}`;
+    const round = rounds.find(r => r.id === rid);
+    row.scores.push(score);
+    if (Number.isFinite(Number(ballot.rank)) && Number(ballot.rank) > 0) row.ranks.push(Number(ballot.rank));
+    if (round?.formatKey) row.formatKeys.add(round.formatKey);
+    if (ballotLooksIronPerson(ballot, round)) row.ironRounds += 1;
+    const existing = row.roundResults[rid];
+    if (!existing || score > existing.score) {
+      row.roundResults[rid] = { score, rank: Number(ballot.rank) || null, ballot, round, iron: ballotLooksIronPerson(ballot, round) };
+    }
   }
-
-  return [...map.values()].map(row => ({
-    ...row,
-    avg: row.rounds ? row.total / row.rounds : 0,
-    avgRank: row.ranks.length ? row.ranks.reduce((a, b) => a + b, 0) / row.ranks.length : null
-  })).sort((a, b) => {
-    // Primary ranking: higher average speaker score.
+  for (const row of map.values()) {
+    row.byes = rounds.filter(round => (round.byes || []).includes(row.id) && !row.roundResults[round.id]).length;
+  }
+  const rows = [...map.values()].map(row => {
+    const total = row.scores.reduce((sum, value) => sum + value, 0);
+    const avg = row.scores.length ? total / row.scores.length : 0;
+    const sd = standardDeviation(row.scores);
+    return {
+      ...row, rounds: row.scores.length, total, avg,
+      avgRank: row.ranks.length ? row.ranks.reduce((a, b) => a + b, 0) / row.ranks.length : null,
+      best: row.scores.length ? Math.max(...row.scores) : null,
+      low: row.scores.length ? Math.min(...row.scores) : null,
+      median: median(row.scores), stdDev: sd,
+      consistency: sd === null ? null : Math.max(0, 100 - (sd * 12.5)),
+      formatKeys: [...row.formatKeys]
+    };
+  });
+  return rows.sort((a, b) => {
     const averageDifference = b.avg - a.avg;
     if (averageDifference !== 0) return averageDifference;
-
-    // First tie-break: lower average room/speaker rank is better (1st before 2nd).
-    const aAverageRank = Number.isFinite(a.avgRank) ? a.avgRank : Number.POSITIVE_INFINITY;
-    const bAverageRank = Number.isFinite(b.avgRank) ? b.avgRank : Number.POSITIVE_INFINITY;
-    if (aAverageRank !== bAverageRank) return aAverageRank - bAverageRank;
-
-    // Remaining tie-breaks keep the ordering deterministic.
-    const totalDifference = b.total - a.total;
-    if (totalDifference !== 0) return totalDifference;
-    const aBest = Number.isFinite(a.best) ? a.best : Number.NEGATIVE_INFINITY;
-    const bBest = Number.isFinite(b.best) ? b.best : Number.NEGATIVE_INFINITY;
-    if (aBest !== bBest) return bBest - aBest;
+    const ar = Number.isFinite(a.avgRank) ? a.avgRank : Infinity;
+    const br = Number.isFinite(b.avgRank) ? b.avgRank : Infinity;
+    if (ar !== br) return ar - br;
+    if (b.total !== a.total) return b.total - a.total;
+    if ((b.best ?? -Infinity) !== (a.best ?? -Infinity)) return (b.best ?? -Infinity) - (a.best ?? -Infinity);
     return a.name.localeCompare(b.name);
   });
 }
 
-function renderStats() {
-  const table = $('#statsTable');
-  if (!table) return;
-  const rows = computeStats();
-  if (!rows.length) {
-    table.innerHTML = `<tbody><tr><td class="muted">No speakers yet.</td></tr></tbody>`;
-    return;
-  }
-  table.innerHTML = `
-    <thead><tr><th>#</th><th>Speaker</th><th>Institution</th><th>Rounds</th><th>Average</th><th>Total</th><th>Best</th><th>Avg rank</th><th>Byes</th><th>Personal URL</th></tr></thead>
-    <tbody>
-      ${rows.map((row, i) => `<tr>
-        <td>${i + 1}</td>
-        <td><strong>${escapeHtml(row.name)}</strong></td>
-        <td>${escapeHtml(row.institution)}</td>
-        <td>${row.rounds}</td>
-        <td>${row.rounds ? row.avg.toFixed(2) : '-'}</td>
-        <td>${row.total.toFixed(1)}</td>
-        <td>${row.best === null ? '-' : row.best.toFixed(1)}</td>
-        <td>${row.avgRank === null ? '-' : row.avgRank.toFixed(2)}</td>
-        <td>${row.byes}</td>
-        <td><button class="small ghost" data-copy-link="${escapeHtml(linkFor(`/speaker/${row.publicToken}`))}">Copy</button></td>
-      </tr>`).join('')}
-    </tbody>
-  `;
+function filteredAnalyticsRows() {
+  const search = ($('#analyticsSearch')?.value || '').trim().toLowerCase();
+  const institution = $('#analyticsInstitutionFilter')?.value || '';
+  const format = $('#analyticsFormatFilter')?.value || '';
+  const status = $('#analyticsStatusFilter')?.value || '';
+  return computeStats().filter(row => {
+    if (search && !`${row.name} ${row.institution}`.toLowerCase().includes(search)) return false;
+    if (institution && row.institution !== institution) return false;
+    if (format && !row.formatKeys.includes(format)) return false;
+    if (status && row.status !== status) return false;
+    return true;
+  });
 }
+
+function sortedAnalyticsRows(rows) {
+  const { key, direction } = analyticsSort;
+  const multiplier = direction === 'asc' ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    let av = a[key], bv = b[key];
+    if (typeof av === 'string' || typeof bv === 'string') return String(av || '').localeCompare(String(bv || '')) * multiplier;
+    av = av ?? (direction === 'asc' ? Infinity : -Infinity);
+    bv = bv ?? (direction === 'asc' ? Infinity : -Infinity);
+    return (av - bv) * multiplier;
+  });
+}
+
+function sortHeader(label, key) {
+  const mark = analyticsSort.key === key ? (analyticsSort.direction === 'asc' ? ' ▲' : ' ▼') : '';
+  return `<button class="table-sort" data-analytics-sort="${key}">${escapeHtml(label)}${mark}</button>`;
+}
+
+function resultCell(row, round) {
+  const result = row.roundResults[round.id];
+  if (result) {
+    const prefix = result.iron ? '<span class="mini-badge">IP</span> ' : '';
+    const rank = result.rank ? `<small>(${result.rank})</small>` : '';
+    return `${prefix}${result.score.toFixed(1)} ${rank}`;
+  }
+  if ((round.byes || []).includes(row.id)) return '<span class="mini-badge bye-badge">BYE</span>';
+  return '<span class="muted">—</span>';
+}
+
+function populateAnalyticsFilters() {
+  const institutionSelect = $('#analyticsInstitutionFilter');
+  const formatSelect = $('#analyticsFormatFilter');
+  const roundSelect = $('#analyticsRoundSelect');
+  const judgeSelect = $('#analyticsJudgeFilter');
+  const roomSelect = $('#analyticsRoomFilter');
+  const progressionSelect = $('#progressionSpeakerSelect');
+  const preserve = el => el?.value || '';
+  const values = { institution: preserve(institutionSelect), format: preserve(formatSelect), round: preserve(roundSelect), judge: preserve(judgeSelect), room: preserve(roomSelect), progression: preserve(progressionSelect) };
+  if (institutionSelect) institutionSelect.innerHTML = '<option value="">All institutions</option>' + [...new Set((state.participants || []).map(p => p.institution || '').filter(Boolean))].sort().map(x => `<option>${escapeHtml(x)}</option>`).join('');
+  if (formatSelect) formatSelect.innerHTML = '<option value="">All formats</option>' + Object.values(state.formats || {}).map(f => `<option value="${escapeHtml(f.key)}">${escapeHtml(f.name)}</option>`).join('');
+  if (roundSelect) roundSelect.innerHTML = (state.rounds || []).map(r => `<option value="${escapeHtml(r.id)}">${escapeHtml(roundLabel(r))}</option>`).join('') || '<option value="">No rounds</option>';
+  if (judgeSelect) judgeSelect.innerHTML = '<option value="">All judges</option>' + (state.judges || []).map(j => `<option value="${escapeHtml(j.id)}">${escapeHtml(j.name)}</option>`).join('');
+  if (roomSelect) roomSelect.innerHTML = '<option value="">All rooms</option>' + (state.rooms || []).map(r => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.name)}</option>`).join('');
+  if (progressionSelect) progressionSelect.innerHTML = computeStats().map(r => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.name)}</option>`).join('') || '<option value="">No speakers</option>';
+  for (const [key, value] of Object.entries(values)) {
+    const el = ({institution: institutionSelect, format: formatSelect, round: roundSelect, judge: judgeSelect, room: roomSelect, progression: progressionSelect})[key];
+    if (el && [...el.options].some(o => o.value === value)) el.value = value;
+  }
+}
+
+function renderAnalyticsSummary(rows) {
+  const root = $('#analyticsSummaryCards');
+  if (!root) return;
+  const scored = rows.filter(r => r.rounds);
+  const overallAvg = scored.length ? scored.reduce((s, r) => s + r.avg, 0) / scored.length : 0;
+  const ballots = (state.ballots || []).length;
+  const rounds = (state.rounds || []).length;
+  const mostConsistent = scored.filter(r => r.stdDev !== null).sort((a, b) => a.stdDev - b.stdDev)[0];
+  root.innerHTML = [
+    ['Speakers', rows.length], ['Rounds', rounds], ['Ballot records', ballots], ['Mean speaker avg', scored.length ? overallAvg.toFixed(2) : '—'], ['Most consistent', mostConsistent ? `${mostConsistent.name} (${mostConsistent.stdDev.toFixed(2)})` : '—']
+  ].map(([label, value]) => `<article class="metric-card"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></article>`).join('');
+}
+
+function renderStats() {
+  populateAnalyticsFilters();
+  const rounds = [...(state.rounds || [])].sort((a, b) => (Number(a.roundNumber) || 0) - (Number(b.roundNumber) || 0));
+  const rows = sortedAnalyticsRows(filteredAnalyticsRows());
+  renderAnalyticsSummary(rows);
+  const table = $('#statsTable');
+  if (table) {
+    table.innerHTML = rows.length ? `
+      <thead><tr><th>#</th><th>${sortHeader('Speaker', 'name')}</th><th>${sortHeader('Institution', 'institution')}</th>${rounds.map(r => `<th title="Score (rank)">${escapeHtml(roundLabel(r))}</th>`).join('')}<th>${sortHeader('Rounds', 'rounds')}</th><th>${sortHeader('Total', 'total')}</th><th>${sortHeader('Average', 'avg')}</th><th>${sortHeader('Avg rank', 'avgRank')}</th><th>${sortHeader('Std dev', 'stdDev')}</th><th>${sortHeader('High', 'best')}</th><th>${sortHeader('Low', 'low')}</th><th>${sortHeader('Median', 'median')}</th><th>${sortHeader('Byes', 'byes')}</th><th>Trend</th></tr></thead>
+      <tbody>${rows.map((row, i) => `<tr><td>${i + 1}</td><td><strong>${escapeHtml(row.name)}</strong></td><td>${escapeHtml(row.institution)}</td>${rounds.map(r => `<td>${resultCell(row, r)}</td>`).join('')}<td>${row.rounds}</td><td>${row.total.toFixed(1)}</td><td>${row.rounds ? row.avg.toFixed(2) : '—'}</td><td>${row.avgRank === null ? '—' : row.avgRank.toFixed(2)}</td><td>${row.stdDev === null ? '—' : row.stdDev.toFixed(2)}</td><td>${row.best === null ? '—' : row.best.toFixed(1)}</td><td>${row.low === null ? '—' : row.low.toFixed(1)}</td><td>${row.median === null ? '—' : row.median.toFixed(1)}</td><td>${row.byes}</td><td>${sparklineSvg(rounds.map(r => row.roundResults[r.id]?.score ?? null))}</td></tr>`).join('')}</tbody>` : '<tbody><tr><td class="muted">No speakers match these filters.</td></tr></tbody>';
+  }
+  renderRoundBreakdown();
+  renderStatisticsTable();
+  renderJudgeStats();
+  renderInstitutionStats();
+  renderSpeakerProgression();
+  switchAnalyticsPanel(analyticsActiveTab);
+}
+
+function selectedRoundBallots() {
+  const roundId = $('#analyticsRoundSelect')?.value || '';
+  const judgeId = $('#analyticsJudgeFilter')?.value || '';
+  const roomId = $('#analyticsRoomFilter')?.value || '';
+  return (state.ballots || []).filter(b => ballotRoundId(b) === roundId && (!judgeId || b.judgeId === judgeId) && (!roomId || b.roomId === roomId || b.roomName === state.rooms.find(r => r.id === roomId)?.name));
+}
+
+function renderRoundBreakdown() {
+  const table = $('#roundBreakdownTable'); if (!table) return;
+  const ballots = selectedRoundBallots().sort((a, b) => (Number(a.rank) || 99) - (Number(b.rank) || 99) || Number(b.speakerScore) - Number(a.speakerScore));
+  table.innerHTML = ballots.length ? `<thead><tr><th>Speaker</th><th>Institution</th><th>Score</th><th>Rank</th><th>Room</th><th>Judge</th><th>Position / side</th><th>Format</th><th>Source</th></tr></thead><tbody>${ballots.map(b => { const p = state.participants.find(p => p.id === (b.participantId || lookupParticipantId(b.speakerName))); const r = state.rounds.find(r => r.id === ballotRoundId(b)); return `<tr><td><strong>${escapeHtml(p?.name || b.speakerName || 'Unknown')}</strong></td><td>${escapeHtml(p?.institution || '')}</td><td>${Number(b.speakerScore).toFixed(1)}</td><td>${b.rank || '—'}</td><td>${escapeHtml(b.roomName || state.rooms.find(x => x.id === b.roomId)?.name || '')}</td><td>${escapeHtml(b.judgeName || getJudgeName(b.judgeId) || '')}</td><td>${escapeHtml(b.position || b.teamSide || '')}</td><td>${escapeHtml(formatShortName(r))}</td><td>${escapeHtml(b.source || 'manual')}</td></tr>`; }).join('')}</tbody>` : '<tbody><tr><td class="muted">No ballots match this round selection.</td></tr></tbody>';
+}
+
+function renderStatisticsTable() {
+  const table = $('#statisticsTable'); if (!table) return;
+  const rows = sortedAnalyticsRows(filteredAnalyticsRows());
+  table.innerHTML = rows.length ? `<thead><tr><th>Speaker</th><th>Rounds debated</th><th>Total</th><th>Mean</th><th>Median</th><th>Standard deviation</th><th>Consistency index</th><th>Average rank</th><th>High</th><th>Low</th><th>Range</th><th>Byes</th><th>Iron-person ballots</th></tr></thead><tbody>${rows.map(r => `<tr><td><strong>${escapeHtml(r.name)}</strong></td><td>${r.rounds}</td><td>${r.total.toFixed(1)}</td><td>${r.rounds ? r.avg.toFixed(2) : '—'}</td><td>${r.median === null ? '—' : r.median.toFixed(1)}</td><td>${r.stdDev === null ? '—' : r.stdDev.toFixed(2)}</td><td>${r.consistency === null ? '—' : `${r.consistency.toFixed(0)}%`}</td><td>${r.avgRank === null ? '—' : r.avgRank.toFixed(2)}</td><td>${r.best === null ? '—' : r.best.toFixed(1)}</td><td>${r.low === null ? '—' : r.low.toFixed(1)}</td><td>${r.best === null ? '—' : (r.best - r.low).toFixed(1)}</td><td>${r.byes}</td><td>${r.ironRounds}</td></tr>`).join('')}</tbody>` : '<tbody><tr><td class="muted">No statistics available.</td></tr></tbody>';
+}
+
+function computeJudgeStats() {
+  const grouped = new Map();
+  for (const b of state.ballots || []) {
+    const key = b.judgeId || b.judgeName || 'unknown';
+    if (!grouped.has(key)) grouped.set(key, { id: key, name: b.judgeName || getJudgeName(b.judgeId) || 'Unspecified judge', scores: [], rooms: new Set(), rounds: new Set(), batches: new Set() });
+    const row = grouped.get(key); const score = Number(b.speakerScore); if (Number.isFinite(score)) row.scores.push(score);
+    if (b.roomId || b.roomName) row.rooms.add(b.roomId || b.roomName);
+    if (ballotRoundId(b)) row.rounds.add(ballotRoundId(b));
+    row.batches.add(b.ballotBatchId || b.id);
+  }
+  return [...grouped.values()].map(r => ({ ...r, ballots: r.scores.length, mean: r.scores.length ? r.scores.reduce((a,b)=>a+b,0)/r.scores.length : 0, stdDev: standardDeviation(r.scores), high: r.scores.length ? Math.max(...r.scores) : null, low: r.scores.length ? Math.min(...r.scores) : null }));
+}
+
+function renderJudgeStats() {
+  const table = $('#judgeStatsTable'); if (!table) return; const rows = computeJudgeStats().sort((a,b)=>b.ballots-a.ballots);
+  table.innerHTML = rows.length ? `<thead><tr><th>Judge</th><th>Room submissions</th><th>Speaker ballots</th><th>Rounds</th><th>Rooms</th><th>Mean score</th><th>Std dev</th><th>High</th><th>Low</th><th>Range</th></tr></thead><tbody>${rows.map(r => `<tr><td><strong>${escapeHtml(r.name)}</strong></td><td>${r.batches.size}</td><td>${r.ballots}</td><td>${r.rounds.size}</td><td>${r.rooms.size}</td><td>${r.mean.toFixed(2)}</td><td>${r.stdDev === null ? '—' : r.stdDev.toFixed(2)}</td><td>${r.high === null ? '—' : r.high.toFixed(1)}</td><td>${r.low === null ? '—' : r.low.toFixed(1)}</td><td>${r.high === null ? '—' : (r.high-r.low).toFixed(1)}</td></tr>`).join('')}</tbody>` : '<tbody><tr><td class="muted">No judge statistics available.</td></tr></tbody>';
+}
+
+function computeInstitutionStats() {
+  const grouped = new Map();
+  for (const row of computeStats().filter(r => r.rounds)) {
+    const key = row.institution || 'Independent';
+    if (!grouped.has(key)) grouped.set(key, { institution: key, speakers: 0, rounds: 0, total: 0, averages: [], best: null });
+    const item = grouped.get(key); item.speakers++; item.rounds += row.rounds; item.total += row.total; item.averages.push(row.avg); item.best = item.best === null ? row.best : Math.max(item.best, row.best ?? -Infinity);
+  }
+  return [...grouped.values()].map(r => ({...r, avg: r.averages.reduce((a,b)=>a+b,0)/r.averages.length, stdDev: standardDeviation(r.averages)})).sort((a,b)=>b.avg-a.avg);
+}
+
+function renderInstitutionStats() {
+  const table=$('#institutionStatsTable'); if(!table)return; const rows=computeInstitutionStats();
+  table.innerHTML=rows.length?`<thead><tr><th>#</th><th>Institution</th><th>Scored speakers</th><th>Speaker-rounds</th><th>Total points</th><th>Mean speaker average</th><th>Between-speaker std dev</th><th>Highest score</th></tr></thead><tbody>${rows.map((r,i)=>`<tr><td>${i+1}</td><td><strong>${escapeHtml(r.institution)}</strong></td><td>${r.speakers}</td><td>${r.rounds}</td><td>${r.total.toFixed(1)}</td><td>${r.avg.toFixed(2)}</td><td>${r.stdDev===null?'—':r.stdDev.toFixed(2)}</td><td>${r.best===null?'—':r.best.toFixed(1)}</td></tr>`).join('')}</tbody>`:'<tbody><tr><td class="muted">No institution statistics available.</td></tr></tbody>';
+}
+
+function sparklineSvg(values, width=110, height=34) {
+  const points = values.map((v,i)=>({v,i})).filter(x=>Number.isFinite(x.v));
+  if (!points.length) return '<span class="muted">—</span>';
+  const min=Math.min(...points.map(x=>x.v)), max=Math.max(...points.map(x=>x.v));
+  const coords=points.map(x=>{const px=values.length===1?width/2:(x.i/(values.length-1))*width; const py=max===min?height/2:height-4-((x.v-min)/(max-min))*(height-8); return `${px.toFixed(1)},${py.toFixed(1)}`;}).join(' ');
+  return `<svg class="sparkline" viewBox="0 0 ${width} ${height}" role="img" aria-label="Score trend"><polyline points="${coords}" fill="none" stroke="currentColor" stroke-width="2"/><g>${coords.split(' ').map(c=>{const [x,y]=c.split(',');return `<circle cx="${x}" cy="${y}" r="2.5" fill="currentColor"/>`;}).join('')}</g></svg>`;
+}
+
+function renderSpeakerProgression() {
+  const root=$('#speakerProgressionChart'); if(!root)return; const id=$('#progressionSpeakerSelect')?.value; const row=computeStats().find(r=>r.id===id) || computeStats()[0];
+  if(!row){root.innerHTML='<p class="muted">No scored speakers yet.</p>';return;}
+  const rounds=[...(state.rounds||[])].sort((a,b)=>(Number(a.roundNumber)||0)-(Number(b.roundNumber)||0)); const values=rounds.map(r=>row.roundResults[r.id]?.score??null); const pts=values.map((v,i)=>({v,i})).filter(x=>Number.isFinite(x.v));
+  if(!pts.length){root.innerHTML=`<p class="muted">${escapeHtml(row.name)} has no recorded scores.</p>`;return;}
+  const width=760,height=260,pad=40,min=Math.floor(Math.min(...pts.map(x=>x.v))-2),max=Math.ceil(Math.max(...pts.map(x=>x.v))+2); const x=i=>rounds.length===1?width/2:pad+(i/(rounds.length-1))*(width-pad*2); const y=v=>height-pad-((v-min)/(max-min||1))*(height-pad*2); const line=pts.map(p=>`${x(p.i)},${y(p.v)}`).join(' ');
+  root.innerHTML=`<div class="chart-title"><strong>${escapeHtml(row.name)}</strong><span>${row.rounds} scored round(s) · Avg ${row.avg.toFixed(2)} · SD ${row.stdDev?.toFixed(2) ?? '—'}</span></div><svg viewBox="0 0 ${width} ${height}" class="progression-svg" role="img" aria-label="${escapeHtml(row.name)} score progression"><line x1="${pad}" y1="${height-pad}" x2="${width-pad}" y2="${height-pad}" stroke="currentColor" opacity=".25"/><polyline points="${line}" fill="none" stroke="currentColor" stroke-width="4"/>${pts.map(p=>`<g><circle cx="${x(p.i)}" cy="${y(p.v)}" r="6" fill="currentColor"/><text x="${x(p.i)}" y="${y(p.v)-12}" text-anchor="middle">${p.v.toFixed(1)}</text><text x="${x(p.i)}" y="${height-12}" text-anchor="middle">${escapeHtml(roundLabel(rounds[p.i]))}</text></g>`).join('')}</svg>`;
+}
+
+function switchAnalyticsPanel(tab) {
+  analyticsActiveTab=tab;
+  $$('.analytics-subtab').forEach(b=>b.classList.toggle('active', b.dataset.analyticsTab===tab));
+  $$('.analytics-panel').forEach(p=>p.classList.remove('active'));
+  const panel=$(`#analytics${tab[0].toUpperCase()+tab.slice(1)}Panel`); if(panel)panel.classList.add('active');
+}
+
+function analyticsRowsForExport() {
+  const rounds=[...(state.rounds||[])].sort((a,b)=>(Number(a.roundNumber)||0)-(Number(b.roundNumber)||0));
+  const rows=sortedAnalyticsRows(filteredAnalyticsRows());
+  return { rounds, rows, matrix: [['Rank','Speaker','Institution',...rounds.map(roundLabel),'Rounds','Total','Average','Average Rank','Standard Deviation','High','Low','Median','Byes','Iron Person Ballots'], ...rows.map((r,i)=>[i+1,r.name,r.institution,...rounds.map(round=>r.roundResults[round.id]?.score ?? ((round.byes||[]).includes(r.id)?'BYE':'')),r.rounds,r.total.toFixed(1),r.rounds?r.avg.toFixed(2):'',r.avgRank===null?'':r.avgRank.toFixed(2),r.stdDev===null?'':r.stdDev.toFixed(2),r.best??'',r.low??'',r.median??'',r.byes,r.ironRounds])] };
+}
+
+function xmlEscape(value='') { return String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'); }
+function excelWorksheet(name, rows) { return `<Worksheet ss:Name="${xmlEscape(name).slice(0,31)}"><Table>${rows.map(row=>`<Row>${row.map(value=>{const isNum=typeof value==='number'||(value!==''&&Number.isFinite(Number(value)));return `<Cell><Data ss:Type="${isNum?'Number':'String'}">${xmlEscape(value)}</Data></Cell>`;}).join('')}</Row>`).join('')}</Table></Worksheet>`; }
+function exportAnalyticsExcel() {
+  const {matrix}=analyticsRowsForExport(); const sheets=[excelWorksheet('Standings',matrix)];
+  for(const round of state.rounds||[]){const ballots=(state.ballots||[]).filter(b=>ballotRoundId(b)===round.id); sheets.push(excelWorksheet(roundLabel(round),[['Speaker','Institution','Score','Rank','Room','Judge','Position','Format'],...ballots.map(b=>{const p=state.participants.find(p=>p.id===(b.participantId||lookupParticipantId(b.speakerName)));return[p?.name||b.speakerName||'',p?.institution||'',Number(b.speakerScore)||0,b.rank||'',b.roomName||'',b.judgeName||getJudgeName(b.judgeId)||'',b.position||b.teamSide||'',formatShortName(round)];})]));}
+  sheets.push(excelWorksheet('Judge Statistics',[['Judge','Room Submissions','Speaker Ballots','Rounds','Rooms','Mean','Std Dev','High','Low'],...computeJudgeStats().map(r=>[r.name,r.batches.size,r.ballots,r.rounds.size,r.rooms.size,r.mean.toFixed(2),r.stdDev?.toFixed(2)??'',r.high??'',r.low??''])]));
+  sheets.push(excelWorksheet('Institutions',[['Institution','Speakers','Speaker Rounds','Total','Mean Average','Std Dev','High'],...computeInstitutionStats().map(r=>[r.institution,r.speakers,r.rounds,r.total.toFixed(1),r.avg.toFixed(2),r.stdDev?.toFixed(2)??'',r.best??''])]));
+  const xml=`<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">${sheets.join('')}</Workbook>`; downloadText('jade-classics-results-analytics.xls',xml,'application/vnd.ms-excel');
+}
+
+function reportHtml() {
+  const {rounds,rows}=analyticsRowsForExport(); const judgeRows=computeJudgeStats(), institutions=computeInstitutionStats(); const title=state.meta?.appName||'JADE Classics';
+  const table=(headers,body)=>`<table><thead><tr>${headers.map(h=>`<th>${escapeHtml(h)}</th>`).join('')}</tr></thead><tbody>${body.map(row=>`<tr>${row.map(v=>`<td>${escapeHtml(v)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)} Tournament Report</title><style>body{font-family:Arial,sans-serif;margin:28px;color:#111}h1{margin-bottom:4px}h2{margin-top:32px;border-bottom:2px solid #222;padding-bottom:6px}p{color:#555}table{border-collapse:collapse;width:100%;font-size:10px;margin:12px 0 24px}th,td{border:1px solid #bbb;padding:5px;text-align:left}th{background:#eee}@media print{body{margin:10mm}h2{break-before:auto}table{break-inside:auto}tr{break-inside:avoid}}</style></head><body><h1>${escapeHtml(title)} — Tournament Report</h1><p>Generated ${escapeHtml(new Date().toLocaleString())}. ${rows.length} speakers, ${rounds.length} rounds and ${(state.ballots||[]).length} ballot records.</p><h2>Speaker standings</h2>${table(['#','Speaker','Institution',...rounds.map(roundLabel),'Total','Average','Avg Rank','Std Dev','High','Low','Byes'],rows.map((r,i)=>[i+1,r.name,r.institution,...rounds.map(round=>r.roundResults[round.id]?.score?.toFixed(1)??((round.byes||[]).includes(r.id)?'BYE':'—')),r.total.toFixed(1),r.avg.toFixed(2),r.avgRank?.toFixed(2)??'—',r.stdDev?.toFixed(2)??'—',r.best?.toFixed(1)??'—',r.low?.toFixed(1)??'—',r.byes]))}<h2>Judge statistics</h2>${table(['Judge','Submissions','Ballots','Rounds','Mean','Std Dev','High','Low'],judgeRows.map(r=>[r.name,r.batches.size,r.ballots,r.rounds.size,r.mean.toFixed(2),r.stdDev?.toFixed(2)??'—',r.high?.toFixed(1)??'—',r.low?.toFixed(1)??'—']))}<h2>Institution standings</h2>${table(['#','Institution','Speakers','Speaker-rounds','Total','Mean average','Std Dev','High'],institutions.map((r,i)=>[i+1,r.institution,r.speakers,r.rounds,r.total.toFixed(1),r.avg.toFixed(2),r.stdDev?.toFixed(2)??'—',r.best?.toFixed(1)??'—']))}${rounds.map(round=>{const ballots=(state.ballots||[]).filter(b=>ballotRoundId(b)===round.id);return `<h2>${escapeHtml(roundLabel(round))} — ${escapeHtml(formatShortName(round))}</h2>${table(['Speaker','Institution','Score','Rank','Room','Judge','Side'],ballots.map(b=>{const p=state.participants.find(p=>p.id===(b.participantId||lookupParticipantId(b.speakerName)));return[p?.name||b.speakerName||'',p?.institution||'',Number(b.speakerScore).toFixed(1),b.rank||'—',b.roomName||'',b.judgeName||getJudgeName(b.judgeId)||'',b.position||b.teamSide||''];}))}`;}).join('')}</body></html>`;
+}
+function printTournamentReport() { const win=window.open('','_blank'); if(!win)return toast('Allow pop-ups to export the PDF'); win.document.write(reportHtml()); win.document.close(); win.focus(); setTimeout(()=>win.print(),350); }
 
 function renderPublishingControls() {
   const toggle = $('#publishStandingsToggle');
@@ -1399,6 +1605,28 @@ function bindEvents() {
     downloadText('jade-classics-speaker-stats.csv', csv, 'text/csv');
   });
 
+
+  ['analyticsSearch', 'analyticsInstitutionFilter', 'analyticsFormatFilter', 'analyticsStatusFilter'].forEach(id => {
+    $(`#${id}`)?.addEventListener(id === 'analyticsSearch' ? 'input' : 'change', renderStats);
+  });
+  ['analyticsRoundSelect', 'analyticsJudgeFilter', 'analyticsRoomFilter'].forEach(id => $(`#${id}`)?.addEventListener('change', renderRoundBreakdown));
+  $('#progressionSpeakerSelect')?.addEventListener('change', renderSpeakerProgression);
+  $$('.analytics-subtab').forEach(btn => btn.addEventListener('click', () => switchAnalyticsPanel(btn.dataset.analyticsTab)));
+  $('#statsTable')?.addEventListener('click', e => {
+    const key = e.target.closest('[data-analytics-sort]')?.dataset.analyticsSort;
+    if (!key) return;
+    analyticsSort = analyticsSort.key === key ? { key, direction: analyticsSort.direction === 'asc' ? 'desc' : 'asc' } : { key, direction: ['name', 'institution'].includes(key) ? 'asc' : 'desc' };
+    renderStats();
+  });
+  $('#exportAnalyticsCsvBtn')?.addEventListener('click', () => downloadText('jade-classics-results-analytics.csv', toCsv(analyticsRowsForExport().matrix), 'text/csv'));
+  $('#exportAnalyticsExcelBtn')?.addEventListener('click', exportAnalyticsExcel);
+  $('#exportAnalyticsPdfBtn')?.addEventListener('click', printTournamentReport);
+  $('#tournamentReportBtn')?.addEventListener('click', printTournamentReport);
+  $('#copyAnalyticsBtn')?.addEventListener('click', async () => {
+    const text = analyticsRowsForExport().matrix.map(row => row.join('\t')).join('\n');
+    await navigator.clipboard.writeText(text);
+    toast('Analytics table copied');
+  });
 
   $('#publishStandingsToggle')?.addEventListener('change', async e => {
     state.settings ||= {};

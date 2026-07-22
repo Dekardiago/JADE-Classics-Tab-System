@@ -1,7 +1,7 @@
 {
   "name": "jade-classics-tab",
-  "version": "0.4.3",
-  "description": "Secure JADE Classics multi-format debate tabulation web app with private portals, SMTP/Resend email, Discord, and publishable standings.",
+  "version": "0.5.0",
+  "description": "Secure JADE Classics multi-format debate tabulation app with ballot management and full results analytics.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
